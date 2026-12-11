@@ -135,6 +135,8 @@ class MigrationTest extends TestCase
         // require it of a full copy (their exclusion lists) or they would grant nothing.
         // AG-033d references bank_statements (MySQL refuses to drop a referenced table): roll it back first.
         $this->rollback('database/migrations/2026_12_07_000000_reconciliation_checks.php');
+        // AG-033b references bank_statements (MySQL refuses to drop a referenced table): roll it back first.
+        $this->rollback('database/migrations/2026_12_06_000000_bank_statement_attachments.php');
         $this->rollback('database/migrations/2026_12_01_000000_bank_reconciliation.php');
         $this->rollback();
         $this->rollback('database/migrations/2026_11_29_000000_create_notifications_table.php');

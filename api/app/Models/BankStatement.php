@@ -55,6 +55,12 @@ class BankStatement extends Model
         return $this->belongsTo(User::class, 'undone_by');
     }
 
+    /** AG-033b: the bank statement copy (removed ones included). */
+    public function attachments(): HasMany
+    {
+        return $this->hasMany(Attachment::class);
+    }
+
     /** AG-033d: every check of this statement (ended ones included), oldest first. Route binding of {check} (scopeBindings). */
     public function checks(): HasMany
     {

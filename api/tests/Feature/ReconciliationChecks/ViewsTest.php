@@ -108,7 +108,7 @@ class ViewsTest extends ChecksTestCase
         $this->assertSame(['checked', 0], [$st['check_status'], $st['late_since_check']]);
         $this->assertCount(1, $st['checks']);
         $this->assertSame([$id, 'active', self::NOTE, true], [$st['checks'][0]['id'], $st['checks'][0]['status'], $st['checks'][0]['note'], $st['checks'][0]['confirmed']]);
-        $this->assertNull($st['checker_attachment_ids']); // AG-033b not merged: no copy line
+        $this->assertSame([], $st['checker_attachment_ids']); // AG-033b merged: no file uploaded by the checker
         $this->assertStringStartsWith($line, ReconciliationChecks::blockLines($st)[0]);
 
         $text = implode(' ', $this->pdfPages($this->as($this->acc, $this->kdy)->postJson('/api/v1/reports/bank-reconciliation/export',

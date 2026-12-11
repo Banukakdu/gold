@@ -16,6 +16,8 @@ interface Review extends InTransitInfo, PendingApprovalInfo {
   /** AG-033 S4: bank accounts not reconciled through the month end (information only). */
   bank_reconciliation?: { branch: { id: number; code: string }; account: { id: number; code: string | null; name: string };
     last_statement_date: string | null; changed_since_completion: boolean }[];
+  /** AG-033b finding 4: "1 bank statement file removed", "1 completed bank reconciliation without a statement copy". */
+  statement_copy_lines?: string[];
   /** AG-033d S2: completed statements in the newly closed months not checked / needing a re-check (information only). */
   bank_reconciliation_checks?: CheckReviewRow[];
 }
@@ -249,6 +251,8 @@ export class PeriodLocksComponent implements OnInit {
     if (pendingLine) text += `\n\n${pendingLine}`;
     // AG-033 S4 (Q8): bank accounts not reconciled through the month end; information only, never blocking.
     if (review?.bank_reconciliation?.length) text += `\n\n${bankReconciliationLines(review.bank_reconciliation, branch === null)}`;
+    // AG-033b finding 4: bank statement copies of statements dated in these months; information only, never blocking.
+    if (review?.statement_copy_lines?.length) text += `\n\n${review.statement_copy_lines.join('\n')}`;
     // AG-033d S2 (D4): statements not checked or needing a re-check; information only.
     const checks = bankCheckLines(review?.bank_reconciliation_checks ?? []);
     if (checks.length) text += `\n\n${checks.join('\n')}`;

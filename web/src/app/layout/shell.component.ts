@@ -92,7 +92,7 @@ import { NotificationBellComponent } from './notification-bell.component';
                branch cannot navigate back over the redirect (report screens write their filters into the URL on load) -->
           @if (!leaving()) { @for (k of [outletKey()]; track k) { <router-outlet /> } }
         </main>
-        <div class="toast" role="status" aria-live="polite">@if (toast.text()) { <span [class.toast-warn]="toast.kind() === 'warning'">{{ toast.text() }}</span> }</div>
+        <div class="toast" role="status" aria-live="polite">@if (toast.text()) { <span [class.toast-warn]="toast.kind() === 'warning'">{{ toast.text() }}@if (toast.action(); as a) { <button type="button" class="toast-action" (click)="toast.runAction()">{{ a.label }}</button> }</span> }</div>
       </div>
     </div>
   `,
