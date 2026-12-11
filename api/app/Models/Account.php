@@ -83,7 +83,7 @@ class Account extends Model
         return $this->belongsTo(Branch::class, 'counterparty_branch_id');
     }
 
-    /** AG-033 completed / undone reconciliations (AG-033b: scoped route binding of {statement}). */
+    /** AG-033 completed / undone reconciliations (AG-033b / AG-033d: scoped route binding of {statement}). */
     public function statements(): HasMany
     {
         return $this->hasMany(BankStatement::class);
@@ -92,12 +92,6 @@ class Account extends Model
     public function entries(): HasMany
     {
         return $this->hasMany(LedgerEntry::class);
-    }
-
-    /** AG-033 bank reconciliation statements of this account (AG-033d: the scoped binding of {statement}). */
-    public function statements(): HasMany
-    {
-        return $this->hasMany(BankStatement::class);
     }
 
     /** Balance recalculated from the ledger (source of truth). */
