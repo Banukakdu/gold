@@ -206,6 +206,7 @@ class AuthController extends Controller
                 ];
             })->values(),
             'two_factor' => array_intersect_key($twoFactor, array_flip(['enabled', 'required', 'recovery_codes_left'])),
+            'admin_sets_password' => UserController::adminSetsPassword(),
         ];
     }
 }

@@ -227,6 +227,8 @@ Route::prefix('v1')->group(function () {
             Route::post('users/{user}/role', [UserController::class, 'assignRole'])->middleware('perm:user.edit');
             Route::post('users/{user}/remove-from-branch', [UserController::class, 'removeFromBranch'])->middleware('perm:user.edit');
             Route::post('users/{user}/resend-invite', [UserController::class, 'resendInvite'])->middleware('perm:user.edit');
+            // Soft delete only: the row stays (status "deleted") so history keeps the name.
+            Route::delete('users/{user}', [UserController::class, 'destroy'])->middleware('perm:user.edit');
             // AG-090 audit log (docs/specs/controls.md): read-only, no PUT/PATCH/DELETE routes (AC 28).
             Route::get('audit-logs', [AuditLogController::class, 'index'])->middleware('perm:audit.view');
             Route::get('audit-logs/actors', [AuditLogController::class, 'actors'])->middleware('perm:audit.view');
@@ -247,7 +249,7 @@ Route::prefix('v1')->group(function () {
                 Route::post('fiscal-years/{startYear}/reopen', [FiscalYearController::class, 'reopen'])->whereNumber('startYear');
             });
 
-            // Nothing is hard-deleted: there is deliberately no DELETE route for users, roles or templates (AC 27).
+            // Nothing is hard-deleted: DELETE users/{user} is a soft delete; there is no DELETE route for roles or templates (AC 27).
         });
     });
 });
