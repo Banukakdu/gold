@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnInit, ViewChild, computed, inject, input, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, ViewChild, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -184,11 +184,46 @@ export class EntryFormComponent implements OnInit {
   private files = signal<File[]>([]);
   m: any = this.blank();
 
+  /** The kind the lists were loaded for. */
+  private loadedKind: 'income' | 'expense' | null = null;
+
+  constructor() {
+    // Bug fix: /transactions/new/expense -> /transactions/new/income reuses this component (same route), so only the
+    // kind input changes. Start over for the new kind, or the expense categories stay in the income form.
+    effect(() => {
+      const k = this.kind();
+      untracked(() => { if (this.loadedKind !== null && this.loadedKind !== k) this.restart(); });
+    });
+  }
+
+  /** A fresh form and lists for the current kind (as on first open, ?template= excepted). */
+  private restart() {
+    this.loads = 0;
+    this.urlTemplate = null;
+    this.clearTemplate();
+    this.m = this.blank();
+    this.parentId = null;
+    this.categories.set([]);
+    this.templates.set([]);
+    this.templateNotes.set([]);
+    this.templateError.set('');
+    this.duplicate.set(null);
+    this.threshold.set(null);
+    this.amount.set(null);
+    this.files.set([]);
+    this.uploads.set([]);
+    this.result.set(null);
+    this.error.set('');
+    this.ngOnInit();
+  }
+
   get parentId() { return this.parentIdSig(); }
   set parentId(v: number | null) { this.parentIdSig.set(v); }
   subs = computed(() => this.categories().find(c => c.id === this.parentIdSig())?.children ?? []);
 
   ngOnInit() {
+    const kind = this.kind();
+    this.loadedKind = kind;
     const first = this.loads++ === 0;
     if (this.kind() === 'expense') {
       const active = Number(this.auth.activeBranchId());
@@ -211,12 +246,13 @@ export class EntryFormComponent implements OnInit {
     });
     // Categories spec S2: only parents with at least one active sub-category visible in this branch.
     this.http.get<Category[]>('/api/v1/categories', { params: { type: this.kind() } })
-      .subscribe(c => { this.categories.set(c.filter(p => (p.children ?? []).length > 0)); loaded(); });
+      // A late answer for the other kind (the user switched pages meanwhile) is dropped.
+      .subscribe(c => { if (this.kind() !== kind) return; this.categories.set(c.filter(p => (p.children ?? []).length > 0)); loaded(); });
     if (this.kind() === 'expense') {
       // The picker lists the active branch's non-archived templates (archived ones are never offered, R10).
       this.http.get<ExpenseTemplateList>('/api/v1/expense-templates').subscribe({
-        next: r => { this.templates.set((r?.data ?? []).filter(t => !t.archived_at)); loaded(); },
-        error: () => { this.templates.set([]); loaded(); },
+        next: r => { if (this.kind() !== kind) return; this.templates.set((r?.data ?? []).filter(t => !t.archived_at)); loaded(); },
+        error: () => { if (this.kind() !== kind) return; this.templates.set([]); loaded(); },
       });
     }
   }
