@@ -183,6 +183,12 @@ class AuditLogController extends Controller
         'reconciliation.saved' => 'Bank lines reconciled',
         'reconciliation.completed' => 'Bank statement completed',
         'reconciliation.undone' => 'Bank statement undone',
+        // AG-033d.
+        'reconciliation.checked' => 'Bank statement checked',
+        'reconciliation.check_withdrawn' => 'Bank statement check withdrawn',
+        'reconciliation.check_cancelled' => 'Bank statement check cancelled',
+        // AG-033f R9 (a system row).
+        'reconciliation.overdue_reminder_sent' => 'Overdue reconciliation reminder sent',
         // AG-066 S4
         'expense_template.created' => 'Expense template created',
         'expense_template.updated' => 'Expense template changed',
@@ -438,7 +444,7 @@ class AuditLogController extends Controller
             'template' => RecurringTemplate::withoutGlobalScopes()->whereIn('id', $ids(RecurringTemplate::class))->pluck('name', 'id'),
             // AG-088: the rows are already limited to the caller's branches; the schedule's current name.
             'schedule' => ReportSchedule::whereIn('id', $ids(ReportSchedule::class))->pluck('name', 'id'),
-            // AG-033b: the rows are already limited to the caller's branches (branchScope), so statements are read unscoped.
+            // AG-033b / AG-033d: the rows are already limited to the caller's branches (branchScope), so statements are read unscoped.
             'statement' => BankStatement::withoutGlobalScopes()->with('account:id,code,name')->whereIn('id', $ids(BankStatement::class))->get()->keyBy('id'),
         ];
     }
@@ -461,7 +467,7 @@ class AuditLogController extends Controller
                 ? PeriodLock::label($s['lock'][$id]->period).' ('.($s['lock'][$id]->branch->code ?? 'all branches').')'
                 : "#{$id}",
             Backup::class => (string) ($a->new_values['filename'] ?? "#{$id}"),
-            // AG-033b: "11002 KDY Bank, statement 2026-10-31".
+            // AG-033b / AG-033d: "11002 KDY Bank, statement 2026-10-31".
             BankStatement::class => isset($s['statement'][$id])
                 ? trim(($s['statement'][$id]->account->code ?? '').' '.($s['statement'][$id]->account->name ?? '')).', statement '.$s['statement'][$id]->statement_date->format('Y-m-d')
                 : "#{$id}",

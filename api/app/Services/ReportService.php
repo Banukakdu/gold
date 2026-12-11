@@ -46,12 +46,25 @@ class ReportService
      */
     private static ?bool $receiptColumns = null;
 
+    /** AG-033c R6: `attachments.bank_statement_id` exists (AG-033b merged). Cached and forgotten like $receiptColumns. */
+    private static ?bool $statementCopies = null;
+
     public static function forgetSchemaCache(): void
     {
         self::$receiptColumns = null;
+        self::$statementCopies = null;
+        ReconciliationChecks::forgetInstalled();
     }
 
-    public const NAMES = ['income-expense', 'branch-comparison', 'transfers', 'cash-book', 'trial-balance', 'cash-flow', 'bank-reconciliation'];
+    public static function statementCopiesSupported(): bool
+    {
+        // Per process: a queue worker would keep the old answer after the AG-033b migration until `queue:restart`
+        // (today this list is never queued).
+        return self::$statementCopies ??= Schema::hasColumn('attachments', 'bank_statement_id');
+    }
+
+    public const NAMES = ['income-expense', 'branch-comparison', 'transfers', 'cash-book', 'trial-balance', 'cash-flow', 'bank-reconciliation',
+        'reconciliation-statements', 'reconciliation-status'];
 
     /** Excel export and cash book screen cap (detail rows). */
     public const EXPORT_CAP = 5000;
@@ -219,7 +232,8 @@ class ReportService
     }
 
     /** Header data shared by every report (screen, PDF, Excel). */
-    public function meta(ReportParams $p): array
+    /** @param  bool|null  $provisional  null: worked out (provisional()); a status report passes false (no lock query). */
+    public function meta(ReportParams $p, ?bool $provisional = null): array
     {
         return [
             'company' => app(Settings::class)->companyName(),
@@ -229,7 +243,7 @@ class ReportService
             'branches' => $p->branches->map(fn (Branch $b) => ['id' => $b->id, 'code' => $b->code, 'name' => $b->name, 'status' => $b->status])->values()->all(),
             'all_branches' => $p->allBranches,
             'subset' => $p->subset,
-            'provisional' => $this->provisional($p),
+            'provisional' => $provisional ?? $this->provisional($p),
         ];
     }
 

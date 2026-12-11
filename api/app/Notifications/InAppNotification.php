@@ -46,6 +46,16 @@ class InAppNotification extends Notification
 
     public const SCHEDULE_PAUSED = 'report_schedule.paused';
 
+    /** AG-033d R10: a bank reconciliation statement was checked, a check withdrawn, a check cancelled by an undo. */
+    public const RECONCILIATION_CHECKED = 'reconciliation.checked';
+
+    public const RECONCILIATION_CHECK_WITHDRAWN = 'reconciliation.check_withdrawn';
+
+    public const RECONCILIATION_CHECK_CANCELLED = 'reconciliation.check_cancelled';
+
+    /** AG-033f: a bank account of the branch is overdue for reconciliation (data adds account_id, overdue_through, months_overdue). */
+    public const RECONCILIATION_OVERDUE = 'reconciliation.overdue';
+
     public function __construct(public string $kind, public array $data) {}
 
     public function via(object $notifiable): array

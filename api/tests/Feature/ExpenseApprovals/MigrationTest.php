@@ -133,6 +133,8 @@ class MigrationTest extends TestCase
     {
         // AG-033 review 3: account.reconcile is added later too, so roll it back first; AG-051 and AG-064 must not
         // require it of a full copy (their exclusion lists) or they would grant nothing.
+        // AG-033d references bank_statements (MySQL refuses to drop a referenced table): roll it back first.
+        $this->rollback('database/migrations/2026_12_07_000000_reconciliation_checks.php');
         // AG-033b references bank_statements (MySQL refuses to drop a referenced table): roll it back first.
         $this->rollback('database/migrations/2026_12_06_000000_bank_statement_attachments.php');
         $this->rollback('database/migrations/2026_12_01_000000_bank_reconciliation.php');
@@ -161,6 +163,9 @@ class MigrationTest extends TestCase
         $this->assertContains('account.reconcile', Role::find($kdyAdmin)->permissionKeys());
         $this->assertContains('account.reconcile', Role::find($mainAdmin)->permissionKeys());
         $this->assertNotContains('account.reconcile', Role::find($cashier)->permissionKeys());
+        // ...and AG-033d too (account.reconcile_check is in the earlier migrations' exclusion lists).
+        $this->assertContains('account.reconcile_check', Role::find($kdyAdmin)->permissionKeys());
+        $this->assertContains('account.reconcile_check', Role::find($mainAdmin)->permissionKeys());
     }
 
     /** Review 5: rollback refuses while a limit is set, and audits every grant it removes. */

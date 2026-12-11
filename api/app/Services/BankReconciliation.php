@@ -208,10 +208,75 @@ class BankReconciliation
             ->pluck('s.id')->mapWithKeys(fn ($id) => [(int) $id => true])->all();
     }
 
-    /** R8 for a completed statement; an undone statement is superseded and never flagged. */
-    private function changedFast(BankStatement $s, array $late): bool
+    /** R8 for a completed statement; an undone statement is superseded and never flagged. $now: figures at S, if known. */
+    private function changedFast(BankStatement $s, array $late, ?array $now = null): bool
     {
-        return $s->status === BankStatement::COMPLETED && isset($late[$s->id]) && $this->changed($s);
+        return self::mayHaveChanged($s, $late) && $this->changed($s, $now);
+    }
+
+    /** Only a completed statement with a late line can have changed (withLateLines). */
+    private static function mayHaveChanged(BankStatement $s, array $late): bool
+    {
+        return $s->status === BankStatement::COMPLETED && isset($late[$s->id]);
+    }
+
+    /**
+     * AG-033c review SHOULD 3: changedFast() for many statements, with the figures of each account worked out for all
+     * its statement dates at once (figuresAt), not four queries per statement.
+     *
+     * @param  Collection<int, BankStatement>  $statements
+     * @param  array<int, true>  $late  statements with late lines
+     * @return array<int, bool> statement id => changed since completion
+     */
+    public function changedMap(Collection $statements, array $late): array
+    {
+        $out = [];
+        $candidates = $statements->filter(fn (BankStatement $s) => self::mayHaveChanged($s, $late));
+        foreach ($candidates->groupBy('account_id') as $accountId => $group) {
+            $figures = $this->figuresAt((int) $accountId, $group->map(fn (BankStatement $s) => $s->statement_date->format('Y-m-d'))->unique()->values()->all());
+            foreach ($group as $s) {
+                $out[$s->id] = $this->changedFast($s, $late, $figures[$s->statement_date->format('Y-m-d')]);
+            }
+        }
+
+        return $out;
+    }
+
+    /** Dates per figuresAt() query (four sums per date; keeps the select list and the bindings small). */
+    private const FIGURES_CHUNK = 50;
+
+    /**
+     * The R3 figures of figures() (book, uncleared receipts / payments, cleared booked later) at several dates of one
+     * account, one query per FIGURES_CHUNK dates. The lines are joined to their active mark (at most one per line),
+     * so each sum is the figures() query with the date as a condition.
+     *
+     * @param  string[]  $dates  Y-m-d
+     * @return array<string, array{book: int, uncleared_receipts: int, uncleared_payments: int, cleared_booked_later: int}>
+     */
+    public function figuresAt(int $accountId, array $dates): array
+    {
+        $out = [];
+        $dr = $this->dr();
+        $cr = $this->cr();
+        foreach (array_chunk(array_values(array_unique($dates)), self::FIGURES_CHUNK) as $chunk) {
+            $q = DB::table('ledger_entries as le')->join('transactions as t', 't.id', '=', 'le.transaction_id')
+                ->leftJoin('bank_reconciliation_marks as m', fn ($j) => $j->on('m.ledger_entry_id', '=', 'le.id')->whereNull('m.unmarked_at'))
+                ->where('le.account_id', $accountId);
+            $uncleared = "DATE(le.entry_date) <= ? AND t.status <> 'void' AND (m.id IS NULL OR DATE(m.cleared_date) > ?)";
+            foreach ($chunk as $i => $d) {
+                $q->selectRaw("COALESCE(SUM(CASE WHEN DATE(le.entry_date) <= ? THEN {$dr} - {$cr} ELSE 0 END), 0) as b{$i}", [$d])
+                    ->selectRaw("COALESCE(SUM(CASE WHEN {$uncleared} THEN {$dr} ELSE 0 END), 0) as ur{$i}", [$d, $d])
+                    ->selectRaw("COALESCE(SUM(CASE WHEN {$uncleared} THEN {$cr} ELSE 0 END), 0) as up{$i}", [$d, $d])
+                    ->selectRaw("COALESCE(SUM(CASE WHEN DATE(le.entry_date) > ? AND m.id IS NOT NULL AND m.account_id = le.account_id AND DATE(m.cleared_date) <= ? THEN {$dr} - {$cr} ELSE 0 END), 0) as cl{$i}", [$d, $d]);
+            }
+            $r = (array) $q->first();
+            foreach ($chunk as $i => $d) {
+                $out[$d] = ['book' => (int) $r["b{$i}"], 'uncleared_receipts' => (int) $r["ur{$i}"], 'uncleared_payments' => (int) $r["up{$i}"],
+                    'cleared_booked_later' => (int) $r["cl{$i}"]];
+            }
+        }
+
+        return $out;
     }
 
     /** The late entries of a statement for the reprint: ref, date, amount, recorded by/at, or voided by/at. */
@@ -238,6 +303,32 @@ class BankReconciliation
                 'at' => CarbonImmutable::parse($void ? $r->created_at : $r->t_created_at)->toIso8601String(),
             ];
         })->values()->all();
+    }
+
+    /**
+     * AG-033d R2: the entries on statement S now: its frozen lines, plus the uncleared lines and the cleared-but-booked-
+     * later lines its reprint lists (at S). Keyed by line id: who recorded the transaction, and whether it is uncleared.
+     *
+     * @return array<int, array{created_by: int, uncleared: bool}>
+     */
+    public function statementEntries(BankStatement $s): array
+    {
+        $accountId = (int) $s->account_id;
+        $date = $s->statement_date->format('Y-m-d');
+        $out = [];
+        $frozen = DB::table('bank_reconciliation_marks as m')->join('ledger_entries as le', 'le.id', '=', 'm.ledger_entry_id')
+            ->join('transactions as t', 't.id', '=', 'le.transaction_id')
+            ->where('m.statement_id', $s->id)->where('m.account_id', $accountId)->whereNull('m.unmarked_at')
+            ->get(['le.id', 't.created_by']);
+        $later = $this->clearedLaterQuery($accountId, $date)->join('transactions as t', 't.id', '=', 'le.transaction_id')->get(['le.id', 't.created_by']);
+        foreach ([...$frozen, ...$later] as $r) {
+            $out[(int) $r->id] = ['created_by' => (int) $r->created_by, 'uncleared' => false];
+        }
+        foreach ($this->unclearedQuery($accountId, $date)->get(['le.id', 't.created_by']) as $r) {
+            $out[(int) $r->id] = ['created_by' => (int) $r->created_by, 'uncleared' => true];
+        }
+
+        return $out;
     }
 
     // ------------------------------------------------------------------ S1 screen (GET)
@@ -355,6 +446,39 @@ class BankReconciliation
         ]])->all();
     }
 
+    /**
+     * people() for several branches in a fixed number of queries (AG-033e R8): the controls R10 tag is still worked out
+     * per branch (membership of that branch).
+     *
+     * @param  array<int, int[]>  $idsByBranch  branch id => user ids
+     * @return array<int, array<int, array{id: int, name: string, tag: ?string}>> branch id => user id => person
+     */
+    public function peopleByBranch(array $idsByBranch): array
+    {
+        $idsByBranch = array_filter(array_map(fn ($ids) => array_values(array_unique(array_map('intval', array_filter($ids)))), $idsByBranch));
+        if (! $idsByBranch) {
+            return [];
+        }
+        $all = array_values(array_unique(array_merge(...array_values($idsByBranch))));
+        $members = [];
+        foreach (DB::table('branch_user')->whereIn('user_id', $all)->whereIn('branch_id', array_keys($idsByBranch))->get(['user_id', 'branch_id']) as $m) {
+            $members[(int) $m->branch_id][(int) $m->user_id] = true;
+        }
+        $users = User::whereIn('id', $all)->get(['id', 'name', 'status', 'is_super_admin'])->keyBy('id');
+        $out = [];
+        foreach ($idsByBranch as $branchId => $ids) {
+            foreach ($ids as $id) {
+                $u = $users[$id] ?? null;
+                if ($u) {
+                    $out[(int) $branchId][$id] = ['id' => $u->id, 'name' => $u->name,
+                        'tag' => $u->status !== 'active' ? 'inactive' : (! $u->is_super_admin && ! isset($members[(int) $branchId][$id]) ? 'no longer in this branch' : null)];
+                }
+            }
+        }
+
+        return $out;
+    }
+
     /** History rows (S1), latest first. */
     private function presentAll(Collection $statements, Account $account, User $user, ?BankStatement $last): array
     {
@@ -362,19 +486,22 @@ class BankReconciliation
         $mayUndoLast = $last && $this->mayUndo($last, $user);
         $late = $this->withLateLines($statements->where('status', BankStatement::COMPLETED));
         $files = StatementAttachments::counts($statements->pluck('id')->all());
+        $checks = app(ReconciliationChecks::class)->statusMap($statements);
 
-        return $statements->map(fn (BankStatement $s) => $this->present($s, $people, $last?->id === $s->id && $mayUndoLast, $late, $files))->values()->all();
+        return $statements->map(fn (BankStatement $s) => $this->present($s, $people, $last?->id === $s->id && $mayUndoLast, $late, $files, $checks))->values()->all();
     }
 
     /**
      * @param  array<int, true>|null  $late  statements with late lines (withLateLines); null: look up this one
      * @param  array<int, array{0: int, 1: int}>|null  $files  AG-033b file counts (StatementAttachments::counts); null: look up
+     * @param  array<int, array>|null  $checks  AG-033d ReconciliationChecks::statusMap(); null: look up this one
      */
-    public function present(BankStatement $s, ?array $people = null, bool $canUndo = false, ?array $late = null, ?array $files = null): array
+    public function present(BankStatement $s, ?array $people = null, bool $canUndo = false, ?array $late = null, ?array $files = null, ?array $checks = null): array
     {
         $people ??= $this->people(array_filter([$s->completed_by, $s->undone_by]), (int) $s->branch_id);
         $late ??= $this->withLateLines(collect([$s]));
         $files ??= StatementAttachments::counts([$s->id]);
+        $checks ??= app(ReconciliationChecks::class)->statusMap(collect([$s]));
 
         return [
             'id' => $s->id,
@@ -399,6 +526,9 @@ class BankReconciliation
             // AG-033b S1a: the History "Bank statement" column (active files, removed ones).
             'attachments_count' => $files[$s->id][0] ?? 0,
             'attachments_removed_count' => $files[$s->id][1] ?? 0,
+            // AG-033d S1 History "Checked" column.
+            'check_status' => $checks[$s->id]['status'] ?? null,
+            'check' => $checks[$s->id]['check'] ?? null,
         ];
     }
 
@@ -600,6 +730,15 @@ class BankReconciliation
                 'lines_count' => $marks->count(),
                 'self_count' => $self,
             ]);
+            // AG-033f R7 (a): the overdue reminders up to this date become read, after the commit. It never fails the Complete.
+            $accountId = (int) $acc->id;
+            DB::afterCommit(function () use ($accountId, $s) {
+                try {
+                    app(ReconciliationReminders::class)->closeFor($accountId, $s);
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            });
 
             return $statement;
         }, LedgerService::ATTEMPTS);
@@ -631,6 +770,8 @@ class BankReconciliation
             $s->update(['status' => BankStatement::UNDONE, 'undone_by' => $user->id, 'undone_at' => now(), 'undo_reason' => $reason]);
             AuditLog::record('reconciliation.undone', $acc, $old, ['status' => BankStatement::UNDONE, 'statement_id' => $s->id,
                 'statement_date' => $s->statement_date->format('Y-m-d'), 'reason' => $reason]);
+            // AG-033d R6: the statement is superseded, so its active check is cancelled in the same transaction.
+            app(ReconciliationChecks::class)->cancelOnUndo($s, $reason, $user);
 
             return $s->fresh();
         }, LedgerService::ATTEMPTS);
@@ -817,6 +958,8 @@ class BankReconciliation
                 'attachments' => app(StatementAttachments::class)->present(
                     Attachment::withoutGlobalScopes()->where('bank_statement_id', $s->id)->orderBy('id')->get(), $s, request()->user()),
             ];
+            // AG-033d S3: the check block and actions (access to the statement was checked in reportParams).
+            $statement = app(ReconciliationChecks::class)->reprint($s, $statement, auth()->user());
         }
 
         return array_merge(app(ReportService::class)->meta($p), [
@@ -863,6 +1006,570 @@ class BankReconciliation
     {
         return (int) array_sum(array_map(fn ($a) => count($a['rows']) + count($a['cleared_booked_later_rows']), $d['accounts']))
             + count($d['statement']['late_entries'] ?? []);
+    }
+
+    // ------------------------------------------------------------------ AG-033c S6 statements list
+
+    /** R4: at most this many statements may match the SQL filters; more is a refusal, never a silent cut. */
+    public const LIST_CAP = 2000;
+
+    public const LIST_TOO_MANY = 'Too many statements match: narrow the filters (at most 2,000).';
+
+    public const LIST_BASIS = 'Completed and undone bank reconciliation statements by statement date. Figures as stored at completion; '
+        ."'Changed since completion' and late entries are worked out now.";
+
+    public const COPIES_UNAVAILABLE = 'Bank statement copies are not available yet.';
+
+    /** The filter labels of the screen and the exports (accounting review finding 4). */
+    public const LIST_FILTER_LABELS = [
+        'status' => ['all' => 'All', 'completed' => 'Completed', 'undone' => 'Undone'],
+        'changed' => ['any' => 'All', 'yes' => 'Yes', 'no' => 'No'],
+        'late' => ['any' => 'All', 'some' => 'Some', 'none' => 'None'],
+        'copy' => ['any' => 'All', 'attached' => 'Attached', 'none' => 'None'],
+        'checked' => ['any' => 'Any', 'checked' => 'Checked', 'recheck' => 'Re-check needed', 'not_checked' => 'Not checked'],
+    ];
+
+    /**
+     * Validate the S6 filters (section 5); branches as reports R1, accounts must be bank accounts in that set. $paging
+     * false (the exports): page and per_page are not accepted and not kept, so the export audit has no paging.
+     */
+    public function statementListParams(array $input, bool $paging = true): ReportParams
+    {
+        if (! $paging) {
+            unset($input['page'], $input['per_page']);
+        }
+        $d = validator($input, [
+            'branches' => 'nullable|array',
+            'branches.*' => 'integer|distinct',
+            'account_ids' => 'nullable|array',
+            'account_ids.*' => 'integer|distinct',
+            'from' => 'nullable|date_format:Y-m-d',
+            'to' => 'nullable|date_format:Y-m-d',
+            'status' => 'nullable|in:all,completed,undone',
+            'changed' => 'nullable|in:any,yes,no',
+            'late' => 'nullable|in:any,some,none',
+            'copy' => 'nullable|in:any,attached,none',
+            'checked' => 'nullable|in:any,checked,recheck,not_checked',
+            'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1|max:100',
+        ])->validate();
+        $today = BusinessDate::today();
+        $to = $d['to'] ?? $today;
+        $from = $d['from'] ?? CarbonImmutable::parse($today)->subMonthsNoOverflow(12)->format('Y-m-d');
+        if ($to > $today) {
+            throw ValidationException::withMessages(['to' => 'The To date cannot be in the future.']);
+        }
+        if ($from > $to) {
+            throw ValidationException::withMessages(['from' => 'From must be on or before To.']);
+        }
+        $copy = $d['copy'] ?? 'any';
+        if ($copy !== 'any' && ! ReportService::statementCopiesSupported()) {
+            throw ValidationException::withMessages(['copy' => self::COPIES_UNAVAILABLE]);
+        }
+        [$branches, $all, $subset] = app(ReportService::class)->branchScope(array_map('intval', $d['branches'] ?? []));
+        $accountIds = array_map('intval', $d['account_ids'] ?? []);
+        if ($accountIds) {
+            $ok = DB::table('accounts')->where('type', 'bank')->whereIn('id', $accountIds)->whereIn('branch_id', $branches->pluck('id'))->count();
+            if ($ok !== count($accountIds)) {
+                throw ValidationException::withMessages(['account_ids' => 'Unknown bank account.']);
+            }
+        }
+
+        return new ReportParams($from, $to, $branches, $all, $subset, [
+            'account_ids' => $accountIds,
+            'status' => $d['status'] ?? 'all',
+            'changed' => $d['changed'] ?? 'any',
+            'late' => $d['late'] ?? 'any',
+            'copy' => $copy,
+            'checked' => $d['checked'] ?? 'any',
+        ] + ($paging ? ['page' => (int) ($d['page'] ?? 1), 'per_page' => (int) ($d['per_page'] ?? 50)] : []));
+    }
+
+    /**
+     * S6 data (section 5). Read only. $paged false: every matching row (the exports). The SQL filters (branch, account,
+     * statement date, status, copy) are capped at LIST_CAP before the computed ones (changed, late), so the same SQL
+     * filters always give the same answer (R4).
+     */
+    public function statementList(ReportParams $p, bool $paged = true): array
+    {
+        $x = $p->extra;
+        $copies = ReportService::statementCopiesSupported();
+        $ctx = app(BranchContext::class);
+        // R1: the branch scope in branch mode; in All mode the set resolved by branchScope(), filtered explicitly.
+        $q = ($ctx->isScoped() ? BankStatement::query() : BankStatement::withoutGlobalScopes())
+            ->whereIn('bank_statements.branch_id', $p->branchIds())
+            ->when($x['account_ids'], fn ($q, $ids) => $q->whereIn('bank_statements.account_id', $ids))
+            ->whereDate('bank_statements.statement_date', '>=', $p->from)
+            ->whereDate('bank_statements.statement_date', '<=', $p->to)
+            ->when($x['status'] !== 'all', fn ($q) => $q->where('bank_statements.status', $x['status']));
+        if ($copies && $x['copy'] !== 'any') {
+            $active = fn ($s) => $s->selectRaw('1')->from('attachments as att')->whereColumn('att.bank_statement_id', 'bank_statements.id')->whereNull('att.removed_at');
+            $x['copy'] === 'attached'
+                ? $q->whereExists($active)
+                : $q->where('bank_statements.status', BankStatement::COMPLETED)->whereNotExists($active);
+        }
+        if ((clone $q)->count() > self::LIST_CAP) {
+            self::fail(self::LIST_TOO_MANY);
+        }
+        $statements = $q->with(['account:id,code,name,status,branch_id', 'branch:id,code,name,is_main'])->get();
+
+        // R3: late lines of every completed statement in one grouped query; `changed` only where there is a late line,
+        // with the figures batched per account (changedMap). Changed = Any: worked out for the page rows only.
+        $late = $this->lateCounts($statements->where('status', BankStatement::COMPLETED));
+        $lateIds = array_map(fn () => true, array_filter($late, fn ($c) => $c['n'] > 0));
+        $changed = $x['changed'] === 'any' ? [] : $this->changedMap($statements, $lateIds);
+        // AG-033d R4: the check status, worked out after the SQL cap like `changed` and `late`.
+        $checks = app(ReconciliationChecks::class)->statusMap($statements);
+        $rows = $statements->filter(function (BankStatement $s) use ($x, $late, $changed, $checks) {
+            $completed = $s->status === BankStatement::COMPLETED;
+            $n = $late[$s->id]['n'] ?? 0;
+
+            return match ($x['changed']) {
+                'yes' => $changed[$s->id] ?? false,
+                'no' => ! ($changed[$s->id] ?? false),
+                default => true,
+            } && match ($x['late']) {
+                'some' => $completed && $n > 0,
+                'none' => $completed && $n === 0,
+                default => true,
+            } && (($x['checked'] ?? 'any') === 'any' || ($completed && $checks[$s->id]['status'] === $x['checked']));
+        })->sort(fn (BankStatement $a, BankStatement $b) => [$b->statement_date->format('Y-m-d'), $a->branch->is_main ? 0 : 1, $a->branch->code, (string) $a->account->code]
+            <=> [$a->statement_date->format('Y-m-d'), $b->branch->is_main ? 0 : 1, $b->branch->code, (string) $b->account->code]
+            ?: [$b->completed_at?->getTimestamp(), $b->id] <=> [$a->completed_at?->getTimestamp(), $a->id])->values();
+
+        $total = $rows->count();
+        $page = $paged ? ($x['page'] ?? 1) : 1;
+        $perPage = $paged ? ($x['per_page'] ?? 50) : max(1, $total);
+        $rows = $paged ? $rows->forPage($page, $perPage)->values() : $rows;
+        if ($x['changed'] === 'any') {
+            $changed = $this->changedMap($rows, $lateIds);
+        }
+
+        $files = $copies ? $this->statementFiles($rows->pluck('id')->all()) : [];
+        $people = [];
+        foreach ($rows->groupBy('branch_id') as $branchId => $group) {
+            // R2: the controls R10 tag is per branch.
+            $people[(int) $branchId] = $this->people($group->pluck('completed_by')->merge($group->pluck('undone_by'))->filter()->unique()->values()->all(), (int) $branchId);
+        }
+
+        $data = $rows->map(function (BankStatement $s) use ($late, $changed, $files, $copies, $people, $checks) {
+            $completed = $s->status === BankStatement::COMPLETED;
+            $who = $people[(int) $s->branch_id] ?? [];
+
+            return [
+                'id' => $s->id,
+                'branch' => ['id' => $s->branch->id, 'code' => $s->branch->code],
+                'account' => ['id' => $s->account->id, 'code' => $s->account->code, 'name' => $s->account->name, 'status' => $s->account->status],
+                'statement_date' => $s->statement_date->format('Y-m-d'),
+                'statement_balance' => Money::fromCents($s->statement_balance_cents),
+                'lines_count' => $s->lines_count,
+                'self_count' => $s->self_count,
+                'status' => $s->status,
+                'completed_by' => $who[(int) $s->completed_by] ?? null,
+                'completed_at' => $s->completed_at?->toIso8601String(),
+                'undone_by' => $s->undone_by ? ($who[(int) $s->undone_by] ?? null) : null,
+                'undone_at' => $s->undone_at?->toIso8601String(),
+                'undo_reason' => $s->undo_reason,
+                'changed_since_completion' => $changed[$s->id] ?? false,
+                'late_entries_count' => $completed ? ($late[$s->id]['n'] ?? 0) : null,
+                'late_voided_count' => $completed ? ($late[$s->id]['v'] ?? 0) : null,
+                'attachments_count' => $copies ? ($files[$s->id]['active'] ?? 0) : null,
+                'attachments_removed_count' => $copies ? ($files[$s->id]['removed'] ?? 0) : null,
+                // AG-033d S6 "Checked" column.
+                'check_status' => $checks[$s->id]['status'] ?? null,
+                'check' => $checks[$s->id]['check'] ?? null,
+            ];
+        })->values()->all();
+
+        $accounts = $this->listAccounts($p->branchIds());
+        $coverage = $this->coverage($p, $accounts);
+
+        return array_merge(app(ReportService::class)->meta($p), [
+            'provisional' => false, // the stored figures (finding 4)
+            'basis' => self::LIST_BASIS,
+            'filters' => ['status' => $x['status'], 'changed' => $x['changed'], 'late' => $x['late'], 'copy' => $x['copy'],
+                'checked' => $x['checked'] ?? 'any', 'account_ids' => $x['account_ids']],
+            'copies_supported' => $copies,
+            'accounts' => $accounts->map(fn (Account $a) => ['id' => $a->id, 'code' => $a->code, 'name' => $a->name,
+                'branch' => ['id' => $a->branch->id, 'code' => $a->branch->code], 'status' => $a->status,
+                'last_statement_date' => $a->getAttribute('last_statement_date')])->values()->all(),
+            'coverage' => $coverage,
+            'total' => $total,
+            'page' => $page,
+            'per_page' => $perPage,
+            'data' => $data,
+        ]);
+    }
+
+    /**
+     * R3: per completed statement, the lines lateEntries() lists (n) and how many of them are void contras (v), in one
+     * grouped query (the same rule as lateQuery: dated on or before S, line id above max_entry_id).
+     *
+     * @param  Collection<int, BankStatement>  $statements
+     * @return array<int, array{n: int, v: int}>
+     */
+    private function lateCounts(Collection $statements): array
+    {
+        if ($statements->isEmpty()) {
+            return [];
+        }
+
+        return DB::table('bank_statements as s')
+            ->join('ledger_entries as le', fn ($j) => $j->on('le.account_id', '=', 's.account_id')->on('le.id', '>', 's.max_entry_id'))
+            ->whereIn('s.id', $statements->pluck('id')->all())
+            ->whereRaw('DATE(le.entry_date) <= DATE(s.statement_date)')
+            ->groupBy('s.id')
+            ->selectRaw('s.id as sid, COUNT(le.id) as n, SUM(CASE WHEN le.contra_of_id IS NULL THEN 0 ELSE 1 END) as v')
+            ->get()->mapWithKeys(fn ($r) => [(int) $r->sid => ['n' => (int) $r->n, 'v' => (int) $r->v]])->all();
+    }
+
+    /**
+     * R6: active and removed bank statement copies per statement (only when AG-033b's column exists).
+     *
+     * @return array<int, array{active: int, removed: int}>
+     */
+    private function statementFiles(array $ids): array
+    {
+        if (! $ids) {
+            return [];
+        }
+
+        return DB::table('attachments')->whereIn('bank_statement_id', $ids)->groupBy('bank_statement_id')
+            ->selectRaw('bank_statement_id as sid, SUM(CASE WHEN removed_at IS NULL THEN 1 ELSE 0 END) as active, '
+                .'SUM(CASE WHEN removed_at IS NULL THEN 0 ELSE 1 END) as removed')
+            ->get()->mapWithKeys(fn ($r) => [(int) $r->sid => ['active' => (int) $r->active, 'removed' => (int) $r->removed]])->all();
+    }
+
+    /**
+     * Bank accounts of the branch set (inactive included), Main first, then branch code, account code, each with
+     * `last_statement_date` (latest completed statement).
+     *
+     * @param  int[]  $branchIds
+     * @return Collection<int, Account>
+     */
+    private function listAccounts(array $branchIds): Collection
+    {
+        $accounts = Account::withoutGlobalScopes()->with('branch:id,code,is_main')->where('type', 'bank')->whereIn('branch_id', $branchIds)
+            ->get(['id', 'code', 'name', 'status', 'branch_id', 'type'])
+            ->sortBy(fn (Account $a) => [$a->branch->is_main ? 0 : 1, $a->branch->code, (string) $a->code, $a->name])->values();
+        $last = self::lastReconciledDates($accounts->pluck('id')->all());
+        foreach ($accounts as $a) {
+            $a->setAttribute('last_statement_date', $last[$a->id] ?? null);
+        }
+
+        return $accounts;
+    }
+
+    /** R9: the last month-end on or before $to. */
+    public static function reconciledTo(string $to): string
+    {
+        $d = CarbonImmutable::parse($to);
+
+        return $d->isLastOfMonth() ? $d->format('Y-m-d') : $d->startOfMonth()->subDay()->format('Y-m-d');
+    }
+
+    /**
+     * R9 coverage line: bank accounts in the branch set and the Accounts filter that are required at the cut-off (the
+     * AG-033e R3 rule, notRequired()) and whose latest completed statement is before the cut-off (or none). Not
+     * affected by from, status, changed, late, copy or paging. Information only.
+     *
+     * AG-033e accounting review finding 1: a closed account with a 0.00 book balance at the cut-off is left out only
+     * once its latest completed statement is on or after F (the month-end of its last line on or before the cut-off).
+     *
+     * @param  Collection<int, Account>  $accounts  listAccounts() of the branch set
+     */
+    private function coverage(ReportParams $p, Collection $accounts): array
+    {
+        $cut = self::reconciledTo($p->to);
+        $ids = $p->extra['account_ids'];
+        $scope = $ids ? $accounts->filter(fn (Account $a) => in_array($a->id, $ids, true))->values() : $accounts;
+        $lines = $this->lineSummary($scope->pluck('id')->all(), $cut);
+        $out = [];
+        foreach ($scope as $a) {
+            $last = $a->getAttribute('last_statement_date');
+            if (self::notRequired($a->status, $lines[$a->id] ?? null, $last) !== null) {
+                continue;
+            }
+            if ($last !== null && $last >= $cut) {
+                continue;
+            }
+            $out[] = ['account' => ['id' => $a->id, 'code' => $a->code, 'name' => $a->name, 'status' => $a->status],
+                'branch' => ['id' => $a->branch->id, 'code' => $a->branch->code], 'last_statement_date' => $last];
+        }
+
+        return ['reconciled_to' => $cut, 'not_reconciled' => $out];
+    }
+
+    /** R9 text, as on S6: "Not reconciled to 30 Nov 2026: GAL Bank (12002), last statement 31 Oct 2026; ..." */
+    public static function coverageText(array $coverage): string
+    {
+        $to = self::label($coverage['reconciled_to']);
+        if (! $coverage['not_reconciled']) {
+            return "Every bank account in scope is reconciled to {$to}.";
+        }
+
+        return "Not reconciled to {$to}: ".implode('; ', array_map(fn ($n) => $n['account']['name']
+            .($n['account']['code'] ? " ({$n['account']['code']})" : '')
+            .($n['last_statement_date'] ? ', last statement '.self::label($n['last_statement_date']) : ', never reconciled'), $coverage['not_reconciled'])).'.';
+    }
+
+    /** Accounting review finding 4: the filters used, "All" when not filtered. */
+    public static function listFilterText(array $d): string
+    {
+        $f = $d['filters'];
+        $names = collect($d['accounts'])->keyBy('id');
+        $accounts = $f['account_ids']
+            ? implode(', ', array_map(fn ($id) => isset($names[$id]) ? $names[$id]['branch']['code'].' · '.$names[$id]['name'].($names[$id]['code'] ? " ({$names[$id]['code']})" : '') : "#{$id}", $f['account_ids']))
+            : 'All';
+        $parts = ['Status: '.self::LIST_FILTER_LABELS['status'][$f['status']], 'Changed since completion: '.self::LIST_FILTER_LABELS['changed'][$f['changed']],
+            'Late entries: '.self::LIST_FILTER_LABELS['late'][$f['late']]];
+        if ($d['copies_supported']) {
+            $parts[] = 'Bank statement copy: '.self::LIST_FILTER_LABELS['copy'][$f['copy']];
+        }
+        $parts[] = 'Checked: '.self::LIST_FILTER_LABELS['checked'][$f['checked'] ?? 'any'];
+        $parts[] = 'Accounts: '.$accounts;
+
+        return 'Filters: '.implode(' · ', $parts);
+    }
+
+    // ------------------------------------------------------------------ AG-033e S7 reconciliation status per account
+
+    /** R2: a month's bank reconciliation is due within this many days after month-end (Q1: fixed). */
+    public const RECONCILE_GRACE_DAYS = 10;
+
+    public const STATUS_LABELS = ['all' => 'All', 'overdue' => 'Overdue', 'due' => 'Due', 'up_to_date' => 'Up to date', 'not_required' => 'Not required'];
+
+    public const STATUS_INVALID = 'Choose a valid status.';
+
+    /** R6 status order. */
+    private const STATUS_RANK = ['overdue' => 0, 'due' => 1, 'up_to_date' => 2, 'not_required' => 3];
+
+    /**
+     * R8: per account, the first and last line dated on or before $cut (voided lines and contras included) and the
+     * book balance at $cut, in one grouped query. Accounts with no such line are absent.
+     *
+     * @param  int[]  $accountIds
+     * @return array<int, array{first: string, last: string, book: int}>
+     */
+    private function lineSummary(array $accountIds, string $cut): array
+    {
+        if (! $accountIds) {
+            return [];
+        }
+
+        return DB::table('ledger_entries as le')->whereIn('le.account_id', $accountIds)->whereDate('le.entry_date', '<=', $cut)
+            ->groupBy('le.account_id')
+            ->selectRaw("le.account_id as aid, MIN(le.entry_date) as first_line, MAX(le.entry_date) as last_line, COALESCE(SUM({$this->dr()} - {$this->cr()}), 0) as c")
+            ->get()->mapWithKeys(fn ($r) => [(int) $r->aid => ['first' => substr((string) $r->first_line, 0, 10),
+                'last' => substr((string) $r->last_line, 0, 10), 'book' => (int) $r->c]])->all();
+    }
+
+    /** "2026-11-20" -> "2026-11-30". */
+    public static function monthEnd(string $date): string
+    {
+        return CarbonImmutable::parse($date)->endOfMonth()->format('Y-m-d');
+    }
+
+    /**
+     * R3 (and AG-033c R9, as amended by accounting review finding 1): null when the account is required at the cut-off,
+     * else why not: `no_entries` (no line on or before the cut-off) or `closed_nil` (not active, 0.00 at the cut-off,
+     * and its latest completed statement is on or after F, the month-end of its last line).
+     *
+     * @param  array{first: string, last: string, book: int}|null  $lines  lineSummary() of the account at the cut-off
+     */
+    public static function notRequired(string $status, ?array $lines, ?string $last): ?string
+    {
+        if ($lines === null) {
+            return 'no_entries';
+        }
+        if ($status !== 'active' && $lines['book'] === 0 && $last !== null && $last >= self::monthEnd($lines['last'])) {
+            return 'closed_nil';
+        }
+
+        return null;
+    }
+
+    /** R4: the number of month-ends M with $start < M <= $stop (0 when $stop <= $start). */
+    public static function monthEndsBetween(string $start, string $stop): int
+    {
+        $index = function (string $d): int {
+            $c = CarbonImmutable::parse($d);
+
+            return $c->year * 12 + $c->month - ($c->isLastOfMonth() ? 0 : 1);
+        };
+
+        return max(0, $index($stop) - $index($start));
+    }
+
+    /** Validate the S7 filters (section 5). Any other parameter (as_at, from, to, ...) is ignored: always as at today. */
+    public function statusParams(array $input): ReportParams
+    {
+        $d = validator($input, [
+            'branches' => 'nullable|array',
+            'branches.*' => 'integer|distinct',
+            'status' => 'nullable|string|in:'.implode(',', array_keys(self::STATUS_LABELS)),
+        ], ['status.in' => self::STATUS_INVALID, 'status.string' => self::STATUS_INVALID])->validate();
+        $today = BusinessDate::today();
+        [$branches, $all, $subset] = app(ReportService::class)->branchScope(array_map('intval', $d['branches'] ?? []));
+
+        return new ReportParams($today, $today, $branches, $all, $subset, ['as_at' => $today, 'status' => $d['status'] ?? 'all']);
+    }
+
+    /**
+     * S7 data (section 5). Read only, a fixed number of queries whatever the number of accounts (R8): bank accounts,
+     * the latest completed statement per account, the line summary, the checks (and their people).
+     */
+    public function status(ReportParams $p): array
+    {
+        $today = $p->extra['as_at'];
+        $grace = self::RECONCILE_GRACE_DAYS;
+        $due = self::reconciledTo($today); // L
+        $overdue = self::reconciledTo(CarbonImmutable::parse($today)->subDays($grace + 1)->format('Y-m-d')); // E
+        $dueBy = CarbonImmutable::parse($due)->addDays($grace)->format('Y-m-d');
+
+        // R1: the branch scope in branch mode (plus the explicit set); in All mode the set resolved by branchScope().
+        $ctx = app(BranchContext::class);
+        $accounts = ($ctx->isScoped() ? Account::query() : Account::withoutGlobalScopes())
+            ->with('branch:id,code,is_main')->where('type', 'bank')->whereIn('accounts.branch_id', $p->branchIds())
+            ->get(['id', 'code', 'name', 'status', 'branch_id', 'type']);
+        $ids = $accounts->pluck('id')->all();
+        $latest = $this->latestCompleted($ids);
+        $lines = $this->lineSummary($ids, $due);
+        $checks = app(ReconciliationChecks::class)->statusMap(collect(array_values($latest)));
+        $people = $this->peopleByBranch(collect($latest)->groupBy('branch_id')->map(fn ($g) => $g->pluck('completed_by')->all())->all());
+
+        $rows = $accounts->map(function (Account $a) use ($latest, $lines, $checks, $people, $due, $overdue, $dueBy) {
+            $st = $latest[$a->id] ?? null;
+            $last = $st?->statement_date->format('Y-m-d');
+            $l = $lines[$a->id] ?? null;
+            $closed = $a->status !== 'active';
+            $final = $closed && $l ? self::monthEnd($l['last']) : null; // F
+            $reason = self::notRequired($a->status, $l, $last);
+            $months = null;
+            if ($reason !== null) {
+                $status = 'not_required';
+            } else {
+                $start = $last ?? CarbonImmutable::parse($l['first'])->subDay()->format('Y-m-d');
+                $stop = $closed && $l['book'] === 0 ? min($overdue, $final) : $overdue;
+                $months = self::monthEndsBetween($start, $stop);
+                $status = $last !== null && $last >= $due ? 'up_to_date' : ($months >= 1 ? 'overdue' : 'due');
+                if ($status === 'up_to_date') {
+                    $months = 0;
+                }
+            }
+            $c = $st ? ($checks[$st->id] ?? null) : null;
+            $check = $c['check'] ?? null;
+
+            return [
+                'account' => ['id' => $a->id, 'code' => $a->code, 'name' => $a->name, 'status' => $a->status],
+                // is_main: the web shows "Reconcile" in All mode for MAIN accounts only (Q8).
+                'branch' => ['id' => $a->branch->id, 'code' => $a->branch->code, 'is_main' => (bool) $a->branch->is_main],
+                'status' => $status,
+                'not_required_reason' => $reason,
+                'never_reconciled' => $last === null,
+                'months_overdue' => $months,
+                'final_month_end' => $final,
+                'due_by' => $status === 'due' ? $dueBy : null,
+                'last_statement' => $st ? ['id' => $st->id, 'statement_date' => $last,
+                    'completed_by' => $people[(int) $st->branch_id][(int) $st->completed_by] ?? null,
+                    'completed_at' => $st->completed_at?->toIso8601String()] : null,
+                'check_status' => $c['status'] ?? null,
+                'check' => $check ? ['id' => $check['id'], 'checked_by' => $check['checked_by'], 'checked_at' => $check['checked_at'],
+                    'late_since_check' => $check['late_since_check']] : null,
+                'recheck_needed' => ($c['status'] ?? null) === 'recheck',
+            ];
+        })->sort(fn ($x, $y) => [self::STATUS_RANK[$x['status']], -($x['months_overdue'] ?? 0), $x['branch']['is_main'] ? 0 : 1, $x['branch']['code'], (string) $x['account']['code'], $x['account']['name']]
+            <=> [self::STATUS_RANK[$y['status']], -($y['months_overdue'] ?? 0), $y['branch']['is_main'] ? 0 : 1, $y['branch']['code'], (string) $y['account']['code'], $y['account']['name']])
+            ->values();
+
+        $summary = ['overdue' => 0, 'due' => 0, 'up_to_date' => 0, 'not_required' => 0, 'not_checked' => 0, 'recheck' => 0];
+        foreach ($rows as $r) {
+            $summary[$r['status']]++;
+            if (in_array($r['check_status'], ['not_checked', 'recheck'], true)) {
+                $summary[$r['check_status']]++;
+            }
+        }
+        $filter = $p->extra['status'];
+        $data = $filter === 'all' ? $rows : $rows->where('status', $filter)->values();
+
+        return array_merge(app(ReportService::class)->meta($p, provisional: false), [
+            'provisional' => false, // a status as at today, not period figures (review NIT 3: no lock query)
+            'as_at' => $today,
+            'grace_days' => $grace,
+            'due_month_end' => $due,
+            'overdue_through' => $overdue,
+            'basis' => self::statusBasis($today, $overdue),
+            'filters' => ['status' => $filter],
+            'summary' => $summary,
+            'data' => $data->all(),
+        ]);
+    }
+
+    /**
+     * The latest completed statement per account, in one query (completed statement dates of an account are unique:
+     * Complete refuses a date on or before the last completed one).
+     *
+     * @param  int[]  $accountIds
+     * @return array<int, BankStatement> account id => statement
+     */
+    private function latestCompleted(array $accountIds): array
+    {
+        if (! $accountIds) {
+            return [];
+        }
+        $max = DB::table('bank_statements')->where('status', BankStatement::COMPLETED)->whereIn('account_id', $accountIds)
+            ->groupBy('account_id')->selectRaw('account_id as aid, MAX(statement_date) as d');
+
+        // Review NIT 2: the same guard as lastReconciledDates() (no reconciliation tables yet: no statements).
+        return self::installed(fn () => BankStatement::withoutGlobalScopes()->completed()
+            ->joinSub($max, 'mx', fn ($j) => $j->on('mx.aid', '=', 'bank_statements.account_id')->on('mx.d', '=', 'bank_statements.statement_date'))
+            ->orderBy('bank_statements.id')->get(['bank_statements.*'])
+            ->keyBy(fn (BankStatement $s) => (int) $s->account_id)->all(), []);
+    }
+
+    /** S7 basis line. */
+    public static function statusBasis(string $asAt, string $overdueThrough): string
+    {
+        return 'As at '.self::label($asAt).'. A month\'s bank reconciliation is due within '.self::RECONCILE_GRACE_DAYS.' days after month-end. '
+            .'Overdue counts the month-ends after the last completed statement, up to '.self::label($overdueThrough).'. Undone statements do not count.';
+    }
+
+    /** S7 summary line: "Overdue 2 · Due 0 · Up to date 1 · Not required 2". */
+    public static function statusSummaryText(array $s): string
+    {
+        return "Overdue {$s['overdue']} · Due {$s['due']} · Up to date {$s['up_to_date']} · Not required {$s['not_required']}";
+    }
+
+    /** S7 check line (accounting review finding 3). */
+    public static function statusCheckText(array $s): string
+    {
+        return "Latest statement not checked {$s['not_checked']} · Re-check needed {$s['recheck']}";
+    }
+
+    /** "Filters: Status: All". */
+    public static function statusFilterText(array $d): string
+    {
+        return 'Filters: Status: '.self::STATUS_LABELS[$d['filters']['status']];
+    }
+
+    private static function monthsText(int $n): string
+    {
+        return $n.' '.($n === 1 ? 'month' : 'months');
+    }
+
+    /** The S7 Status tag text of a row. */
+    public static function statusTagText(array $r, string $dueMonthEnd): string
+    {
+        $never = $r['never_reconciled'];
+
+        return match ($r['status']) {
+            'overdue' => ($never ? 'Never reconciled · overdue ' : 'Overdue ').self::monthsText((int) $r['months_overdue']),
+            'due' => ($never ? 'Never reconciled · due by ' : 'Due by ').self::label($r['due_by']),
+            'up_to_date' => 'Up to date',
+            default => $r['not_required_reason'] === 'closed_nil'
+                ? 'Not required: inactive, nil balance, reconciled to its last month ('.self::label($r['final_month_end']).')'
+                : 'Not required: no entries up to '.self::label($dueMonthEnd),
+        };
     }
 
     // ------------------------------------------------------------------ S4 period lock review
@@ -925,6 +1632,16 @@ class BankReconciliation
         foreach ($visible as $a) {
             $a->setAttribute('last_reconciled_date', $dates[$a->id] ?? null);
         }
+    }
+
+    /**
+     * The `last_reconciled_date` key of an approval widget side (array rows, not models): present only when
+     * attachLastReconciledDates set it on the account, so another branch's reconciliation is never revealed.
+     */
+    public static function lastReconciledOf(?Account $account): array
+    {
+        return $account && array_key_exists('last_reconciled_date', $account->getAttributes())
+            ? ['last_reconciled_date' => $account->getAttribute('last_reconciled_date')] : [];
     }
 
     /**

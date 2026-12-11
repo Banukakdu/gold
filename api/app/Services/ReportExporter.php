@@ -34,6 +34,8 @@ class ReportExporter
         'trial-balance' => 'Trial Balance',
         'cash-flow' => 'Cash Flow Summary',
         'bank-reconciliation' => 'Unreconciled bank entries',
+        'reconciliation-statements' => 'Bank reconciliation statements',
+        'reconciliation-status' => 'Bank reconciliation status',
     ];
 
     /** AG-033 S3 opened with a statement_id: the printable bank reconciliation statement. */
@@ -81,6 +83,10 @@ class ReportExporter
             // AG-086: one row per month (at most 24, always under the caps).
             'cash-flow' => count(ReportService::monthsBetween($p->from, $p->to)),
             'bank-reconciliation' => BankReconciliation::reportRows($data ?? $this->bankReconciliation($p)),
+            // AG-033c: one row per statement (at most BankReconciliation::LIST_CAP).
+            'reconciliation-statements' => count(($data ?? $this->statementList($p))['data']),
+            // AG-033e: one row per bank account.
+            'reconciliation-status' => count(($data ?? $this->reconciliationStatus($p))['data']),
         };
     }
 
@@ -105,7 +111,7 @@ class ReportExporter
                 abort(response()->json(['message' => 'This export has '.number_format($rows).' rows; the limit is '
                     .number_format(ReportService::EXPORT_CAP).'. Narrow the branches or accounts, or use Older than.'], 422));
             }
-            if ($format === 'xlsx' && $rows > BackgroundExports::syncRows() && ! in_array($name, ['cash-flow', 'bank-reconciliation'], true)) {
+            if ($format === 'xlsx' && $rows > BackgroundExports::syncRows() && ! in_array($name, ['cash-flow', 'bank-reconciliation', 'reconciliation-statements', 'reconciliation-status'], true)) {
                 if ($rows > BackgroundExports::maxRows() || ! $queue) {
                     $cap = $queue ? BackgroundExports::maxRows() : BackgroundExports::syncRows();
                     abort(response()->json(['message' => 'This export has '.number_format($rows).' rows; the limit is '.number_format($cap).'. Narrow the date range or branches.'], 422));
@@ -144,8 +150,8 @@ class ReportExporter
 
     public static function fileName(string $name, ReportParams $p, string $format = 'xlsx'): string
     {
-        if ($name === 'bank-reconciliation') {
-            return "{$name}_{$p->to}.{$format}"; // AG-033: bank-reconciliation_<as_at>.<ext>
+        if (in_array($name, ['bank-reconciliation', 'reconciliation-status'], true)) {
+            return "{$name}_{$p->to}.{$format}"; // AG-033 / AG-033e: <name>_<as_at>.<ext>
         }
 
         return "{$name}_{$p->from}_{$p->to}.{$format}";
@@ -162,6 +168,8 @@ class ReportExporter
             'trial-balance' => $this->reports->trialBalanceRows($d),
             'cash-flow' => count($d['months']),
             'bank-reconciliation' => BankReconciliation::reportRows($d),
+            'reconciliation-statements' => count($d['data']),
+            'reconciliation-status' => count($d['data']),
         };
     }
 
@@ -172,6 +180,8 @@ class ReportExporter
             'income-expense' => $this->reports->incomeExpense($p),
             'trial-balance' => $this->reports->trialBalance($p),
             'bank-reconciliation' => $this->bankReconciliation($p),
+            'reconciliation-statements' => $this->statementList($p),
+            'reconciliation-status' => $this->reconciliationStatus($p),
             default => null,
         };
     }
@@ -186,12 +196,26 @@ class ReportExporter
             'income-expense' => $this->reports->incomeExpense($p),
             'trial-balance' => $this->reports->trialBalance($p),
             'bank-reconciliation' => $this->bankReconciliation($p),
+            'reconciliation-statements' => $this->statementList($p),
+            'reconciliation-status' => $this->reconciliationStatus($p),
         };
+    }
+
+    /** AG-033e: every row that matches the filters. */
+    private function reconciliationStatus(ReportParams $p): array
+    {
+        return app(BankReconciliation::class)->status($p);
     }
 
     private function bankReconciliation(ReportParams $p): array
     {
         return app(BankReconciliation::class)->report($p);
+    }
+
+    /** AG-033c: every matching statement (no paging). */
+    private function statementList(ReportParams $p): array
+    {
+        return app(BankReconciliation::class)->statementList($p, paged: false);
     }
 
     /**
@@ -359,7 +383,8 @@ class ReportExporter
         // AG-092 R3: built from the stored file after its sha256 check; null (no logo, no error for the user) otherwise.
         $logo = (string) $settings->logoDataUri();
         $printed ??= 'Printed by '.$user->name.' at '.self::printedAt();
-        $currency = 'Amounts in '.$settings->currencyCode();
+        // AG-033e: the reconciliation status has no amounts, so no "Amounts in" line.
+        $currency = $name === 'reconciliation-status' ? null : 'Amounts in '.$settings->currencyCode();
         $basis = $data['basis'] ?? ReportService::basis($name);
         $title = self::TITLES[$name];
         $fy = $data['fiscal_year'] ?? null;
@@ -403,8 +428,24 @@ class ReportExporter
                 }
             }
         }
+        $listLines = [];
+        if ($name === 'reconciliation-statements') {
+            // AG-033c finding 4: statement dates, then the filters used and the R9 coverage line (Excel header; the PDF
+            // prints both under its page header).
+            $periodWord = 'Statement dates';
+            $listLines = [BankReconciliation::listFilterText($data), self::coverageLine($data)];
+        }
+        if ($name === 'reconciliation-status') {
+            // AG-033e: as at today; the summary, check and filter lines (Excel header; the PDF prints them under its page header).
+            $periodWord = 'As at';
+            $listLines = self::statusLines($data);
+        }
         // AG-086 R7: the cash flow sends its own label (a range over two fiscal years names both).
-        $period = $name === 'bank-reconciliation' ? $settings->formatDate($p->to) : ($data['period_label'] ?? self::periodLabel($p->from, $p->to));
+        $period = match ($name) {
+            'bank-reconciliation', 'reconciliation-status' => $settings->formatDate($p->to),
+            'reconciliation-statements' => $settings->formatDate($p->from).' to '.$settings->formatDate($p->to),
+            default => $data['period_label'] ?? self::periodLabel($p->from, $p->to),
+        };
         $lines = array_values(array_filter([
             $company,
             $title,
@@ -416,6 +457,7 @@ class ReportExporter
             // AG-087 R3 (finding 1): queued exports only, right after "Printed by".
             $extracted,
             ...$notes,
+            ...$listLines,
             $banner,
             $data['provisional'] ? 'PROVISIONAL - period not locked' : null,
         ]));
@@ -460,6 +502,81 @@ class ReportExporter
     }
 
     public const SUPERSEDED = 'This statement is superseded.';
+
+    /** PDF cell text, HTML-escaped, with each Y-m-d date kept on one line (dompdf would break it at a hyphen). */
+    public static function pdfKeepDates(string $text): string
+    {
+        return (string) preg_replace('/\d{4}-\d{2}-\d{2}/', '<span style="white-space: nowrap">$0</span>', e($text));
+    }
+
+    /** AG-033e: the summary line, the check line and the filters. */
+    public static function statusLines(array $d): array
+    {
+        return [BankReconciliation::statusSummaryText($d['summary']), BankReconciliation::statusCheckText($d['summary']),
+            BankReconciliation::statusFilterText($d)];
+    }
+
+    /** AG-033e: "Last reconciled" text, "30 Nov 2026 by BA" or "Never". */
+    public static function lastReconciledText(array $r): string
+    {
+        $s = $r['last_statement'];
+
+        return $s ? app(Settings::class)->formatDate($s['statement_date']).' by '.self::personText($s['completed_by']) : 'Never';
+    }
+
+    /** AG-033c R9 line of an export, as on S6. */
+    public static function coverageLine(array $d): string
+    {
+        return BankReconciliation::coverageText($d['coverage']);
+    }
+
+    /** AG-033c: "Completed" or "Undone by <name> on <date>: <reason>" (the full reason). */
+    public static function statementStatusText(array $r): string
+    {
+        if ($r['status'] !== 'undone') {
+            return 'Completed';
+        }
+        $on = $r['undone_at'] ? app(Settings::class)->formatDate(CarbonImmutable::parse($r['undone_at'])->setTimezone('Asia/Colombo')->format('Y-m-d')) : '-';
+
+        return 'Undone by '.($r['undone_by']['name'] ?? '-')." on {$on}: ".$r['undo_reason'];
+    }
+
+    /** AG-033c: a name with its controls R10 tag, "Name (inactive)". */
+    public static function personText(?array $p): string
+    {
+        return $p ? $p['name'].($p['tag'] ? " ({$p['tag']})" : '') : '-';
+    }
+
+    /** AG-033c: "2 (1 voided)", blank for an undone statement. */
+    public static function lateText(array $r): string
+    {
+        if ($r['late_entries_count'] === null) {
+            return '';
+        }
+
+        return $r['late_voided_count'] ? "{$r['late_entries_count']} ({$r['late_voided_count']} voided)" : (string) $r['late_entries_count'];
+    }
+
+    /** AG-033c: "1 file (1 removed)", "No copy" for a completed statement without an active file, blank otherwise. */
+    public static function copyText(array $r): string
+    {
+        $n = (int) $r['attachments_count'];
+        $removed = (int) $r['attachments_removed_count'];
+        if ($n === 0 && $r['status'] === 'completed') {
+            return 'No copy'.($removed ? " ({$removed} removed)" : '');
+        }
+        if ($n === 0 && $removed === 0) {
+            return '';
+        }
+
+        return $n.' '.($n === 1 ? 'file' : 'files').($removed ? " ({$removed} removed)" : '');
+    }
+
+    /** AG-033c: account label "KDY Bank (11002)", "(inactive)" when not active. */
+    public static function listAccountText(array $a): string
+    {
+        return $a['name'].($a['code'] ? " ({$a['code']})" : '').($a['status'] !== 'active' ? ' (inactive)' : '');
+    }
 
     /** Characters of the undo reason in the PDF page header (the body has the whole reason). */
     public const BANNER_REASON_PDF = 140;
@@ -523,9 +640,11 @@ class ReportExporter
             'trial-balance' => ['reports.pdf.trial-balance', ['data' => $data]],
             'cash-flow' => ['reports.pdf.cash-flow', ['data' => $data, 'notes' => self::cashFlowNotes($data)]],
             'bank-reconciliation' => ['reports.pdf.bank-reconciliation', ['data' => $data]],
+            'reconciliation-statements' => ['reports.pdf.reconciliation-statements', ['data' => $data]],
+            'reconciliation-status' => ['reports.pdf.reconciliation-status', ['data' => $data]],
         };
         $pdf = Pdf::loadView($view[0], $view[1] + ['head' => $head])
-            ->setPaper('a4', in_array($name, ['transfers', 'branch-comparison', 'trial-balance', 'cash-flow'], true) ? 'landscape' : 'portrait');
+            ->setPaper('a4', in_array($name, ['transfers', 'branch-comparison', 'trial-balance', 'cash-flow', 'reconciliation-statements', 'reconciliation-status'], true) ? 'landscape' : 'portrait');
         $pdf->render();
         $dompdf = $pdf->getDomPDF();
         $canvas = $dompdf->getCanvas();
@@ -670,6 +789,10 @@ class ReportExporter
 
             'bank-reconciliation' => $this->bankReconciliationSheets($d, $row),
 
+            'reconciliation-statements' => [$this->statementListSheet($d, $row)],
+
+            'reconciliation-status' => [$this->statusSheet($d, $row)],
+
             // AG-086: the screen columns (finding 2 order) plus Eliminated; Month is a date cell "mmm yyyy" (finding 7).
             'cash-flow' => [[
                 'title' => 'Cash flow',
@@ -753,10 +876,20 @@ class ReportExporter
                 }
                 foreach ($st['late_entries'] as $l) {
                     $notes[] = "Late entry {$l['ref_no']} dated ".$settings->formatDate($l['date']).' '.Money::format($l['amount']).' '.$l['kind'].' by '.($l['by'] ?? '-')
-                        .' at '.CarbonImmutable::parse($l['at'])->setTimezone('Asia/Colombo')->format('Y-m-d H:i');
+                        .' at '.CarbonImmutable::parse($l['at'])->setTimezone('Asia/Colombo')->format('Y-m-d H:i')
+                        .(($l['after_check'] ?? false) ? ' [after check]' : '');
                 }
                 $notes[] = 'Prepared by '.($st['completed_by']['name'] ?? '-').' on '.CarbonImmutable::parse($st['completed_at'])->setTimezone('Asia/Colombo')->format('Y-m-d H:i');
                 $notes[] = "{$st['self_count']} of {$st['lines_count']} ".($st['lines_count'] === 1 ? 'line was' : 'lines were').' recorded by the preparer';
+                // AG-033d S3 signature line, as on the PDF (QA D3).
+                if ($signed = ReconciliationChecks::signatureLine($st)) {
+                    $notes[] = $signed; // unchecked: the Check block already says "Not checked in the system."
+                }
+                // AG-033d S3: the Check block in the header block above the table (each a text cell, so a note is never a formula).
+                $intro[] = 'Check';
+                foreach (ReconciliationChecks::blockLines($st) as $line) {
+                    $intro[] = $line;
+                }
             }
             $sheets[] = [
                 'title' => $acc['branch']['code'].' '.$acc['name'],
@@ -772,6 +905,82 @@ class ReportExporter
         }
 
         return $sheets;
+    }
+
+    /**
+     * AG-033c: one sheet, the S6 columns; dates as dates, the balance as a number, counts as integers, "Changed since
+     * completion" Yes/No. Every text cell (names, undo reason) is written as text with the formula prefix (ReportSheet).
+     */
+    private function statementListSheet(array $d, callable $row): array
+    {
+        $colombo = fn (?string $v) => $v ? CarbonImmutable::parse($v)->setTimezone('Asia/Colombo')->format('Y-m-d H:i') : '';
+        $copies = $d['copies_supported'];
+        $columns = [['Branch', 'text'], ['Account', 'text'], ['Statement date', 'date'], ['Statement balance', 'amount'], ['Overdrawn', 'text'],
+            ['Lines', 'integer'], ['Recorded by the preparer', 'integer'], ['Completed by', 'text'], ['Completed at (Asia/Colombo)', 'text'],
+            ['Status', 'text'], ['Undone by', 'text'], ['Undone at (Asia/Colombo)', 'text'], ['Undo reason', 'text'],
+            ['Changed since completion', 'text'], ['Late entries', 'integer'], ['Late entries voided', 'integer']];
+        if ($copies) {
+            $columns = [...$columns, ['Bank statement files', 'integer'], ['Removed files', 'integer'], ['Bank statement copy', 'text']];
+        }
+        // AG-033d S6 exports.
+        $columns = [...$columns, ['Check status', 'text'], ['Checked by', 'text'], ['Checked at', 'datetime'], ['Compared with', 'text']];
+        $rows = array_map(function ($r) use ($row, $colombo, $copies) {
+            $undone = $r['status'] === 'undone';
+            $cells = [$r['branch']['code'], self::listAccountText($r['account']), $r['statement_date'], $r['statement_balance'],
+                Money::cmp($r['statement_balance'], 0) < 0 ? 'Overdrawn' : '', $r['lines_count'], $r['self_count'],
+                self::personText($r['completed_by']), $colombo($r['completed_at']), $undone ? 'Undone' : 'Completed',
+                $undone ? self::personText($r['undone_by']) : '', $undone ? $colombo($r['undone_at']) : '', $undone ? (string) $r['undo_reason'] : '',
+                $r['changed_since_completion'] ? 'Yes' : 'No', $r['late_entries_count'], $r['late_voided_count']];
+            if ($copies) {
+                $cells = [...$cells, $r['attachments_count'], $r['attachments_removed_count'], self::copyText($r)];
+            }
+            $c = $r['check'] ?? null;
+            $cells = [...$cells, ReconciliationChecks::STATUS_LABELS[$r['check_status'] ?? ''] ?? '', $c ? self::personText($c['checked_by']) : '',
+                $c ? ReconciliationChecks::at($c['checked_at']) : '', $c ? (ReconciliationChecks::COMPARED_SHORT[$c['compared_with']] ?? $c['compared_with']) : ''];
+
+            return $row($cells);
+        }, $d['data']);
+
+        return [
+            'title' => 'Statements',
+            'columns' => $columns,
+            'rows' => $rows,
+            'notes' => [$d['total'] ? "{$d['total']} ".($d['total'] === 1 ? 'statement' : 'statements') : 'No statements match these filters.',
+                'Late entries: entries dated on or before the statement date that were recorded or voided after completion (as listed on the statement).'],
+        ];
+    }
+
+    /**
+     * AG-033e: one sheet, the S7 columns; Months overdue a number, Due by and Last statement date date cells, Checked
+     * at a date-time cell, Re-check needed Yes/No. Text cells carry the formula prefix (ReportSheet).
+     */
+    private function statusSheet(array $d, callable $row): array
+    {
+        $statuses = ['active' => 'Active', 'closed' => 'Inactive'];
+        $rows = array_map(function ($r) use ($row, $d, $statuses) {
+            $s = $r['last_statement'];
+            $c = $r['check'];
+
+            return $row([$r['branch']['code'], (string) $r['account']['code'], $r['account']['name'], $statuses[$r['account']['status']] ?? $r['account']['status'],
+                BankReconciliation::statusTagText($r, $d['due_month_end']), $r['months_overdue'], $r['due_by'], $s['statement_date'] ?? null,
+                $s ? self::personText($s['completed_by']) : '', ReconciliationChecks::STATUS_LABELS[$r['check_status'] ?? ''] ?? '',
+                $c ? self::personText($c['checked_by']) : '', $c ? ReconciliationChecks::at($c['checked_at']) : '', $r['recheck_needed'] ? 'Yes' : 'No']);
+        }, $d['data']);
+
+        return [
+            'title' => 'Reconciliation status',
+            'columns' => [['Branch', 'text'], ['Account code', 'text'], ['Account', 'text'], ['Account status', 'text'], ['Status', 'text'],
+                ['Months overdue', 'integer'], ['Due by', 'date'], ['Last statement date', 'date'], ['Last completed by', 'text'],
+                ['Check status', 'text'], ['Checked by', 'text'], ['Checked at', 'datetime'], ['Re-check needed', 'text']],
+            'rows' => $rows,
+            'notes' => [$d['data'] ? count($d['data']).' '.(count($d['data']) === 1 ? 'bank account' : 'bank accounts') : self::statusEmptyText($d)],
+        ];
+    }
+
+    /** AG-033e empty states. */
+    public static function statusEmptyText(array $d): string
+    {
+        return $d['filters']['status'] === 'all' ? 'No bank accounts in this branch.' : 'No bank accounts with this status.';
     }
 
     /** Trial balance sheets: one per branch section (by branch), or one consolidated sheet. */

@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\V1\ExportController;
 use App\Http\Controllers\Api\V1\FiscalYearController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PeriodLockController;
+use App\Http\Controllers\Api\V1\ReconciliationCheckController;
 use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\ReportScheduleController;
 use App\Http\Controllers\Api\V1\RoleController;
@@ -117,6 +118,10 @@ Route::prefix('v1')->group(function () {
             Route::get('reports/trial-balance', [ReportController::class, 'trialBalance'])->middleware('perm:report.view');
             // AG-033 S3 Unreconciled bank entries (export through reports/{name}/export).
             Route::get('reports/bank-reconciliation', [ReportController::class, 'bankReconciliation'])->middleware('perm:report.view');
+            // AG-033c S6 bank reconciliation statements list (export through reports/{name}/export).
+            Route::get('reports/reconciliation-statements', [ReportController::class, 'reconciliationStatements'])->middleware('perm:report.view');
+            // AG-033e S7 bank reconciliation status per account (export through reports/{name}/export).
+            Route::get('reports/reconciliation-status', [ReportController::class, 'reconciliationStatus'])->middleware('perm:report.view');
             Route::post('reports/{name}/export', [ReportController::class, 'export'])->middleware('perm:report.view,report.export');
 
             Route::get('branches', [BranchController::class, 'index']);
@@ -147,6 +152,12 @@ Route::prefix('v1')->group(function () {
                 Route::get("{$base}/{attachment}/download", [BankStatementAttachmentController::class, 'download'])
                     ->middleware('throttle:attachments-download');
                 Route::post("{$base}/{attachment}/remove", [BankStatementAttachmentController::class, 'remove']);
+            });
+            // AG-033d "Checked by" (docs/specs/reconciliation-checked-by.md): outside the account.reconcile group. Withdraw is a
+            // POST action; there is deliberately no DELETE or edit route. {statement} belongs to {account}, {check} to {statement}.
+            Route::scopeBindings()->middleware('perm:report.view,account.reconcile_check')->group(function () {
+                Route::post('accounts/{account}/reconciliation/statements/{statement}/checks', [ReconciliationCheckController::class, 'store']);
+                Route::post('accounts/{account}/reconciliation/statements/{statement}/checks/{check}/withdraw', [ReconciliationCheckController::class, 'withdraw']);
             });
             // Double-entry S1: the chart of accounts of one branch (structure only, no balances).
             Route::get('chart-of-accounts', ChartOfAccountsController::class)->middleware('perm:account.view');
