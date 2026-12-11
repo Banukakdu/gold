@@ -251,6 +251,43 @@ describe('AG-066 expense templates (web)', () => {
       expect(frame.doc.documentElement.scrollWidth).toBeLessThanOrEqual(390);
       frame.remove();
     });
+
+    it('Bug fix: Record expense then Record income (same component, no refresh) reloads income categories', async () => {
+      const income = [{ id: 50, name: 'Sales', type: 'income', children: [{ id: 51, name: 'Shop sales', type: 'income' }] }];
+      const f = await form([]);
+      const parents = () => Array.from(el.querySelectorAll<HTMLOptionElement>('select[name="parent"] option')).map(o => o.textContent!.trim());
+      expect(parents()).toEqual(['Rent', 'Utilities']);
+
+      f.componentRef.setInput('kind', 'income');
+      await settle(f);
+      const req = http.expectOne(r => r.url === '/api/v1/categories');
+      expect(req.request.params.get('type')).toBe('income');
+      expect(parents()).toEqual([]); // the expense list is gone at once
+      req.flush(income);
+      http.match('/api/v1/accounts').forEach(r => r.flush(ACCOUNTS));
+      http.match('/api/v1/period-locks/status').forEach(r => r.flush({}));
+      await settle(f);
+      expect(parents()).toEqual(['Sales']);
+      expect(el.querySelector('h1')!.textContent).toContain('Record income');
+    });
+
+    it('Bug fix: a late expense category answer is dropped after switching to income', async () => {
+      setup(CASHIER, false, '2', [{ provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } }]);
+      http = TestBed.inject(HttpTestingController);
+      const m = mount(EntryFormComponent);
+      el = m.el;
+      m.fixture.componentRef.setInput('kind', 'expense');
+      await settle(m.fixture);
+      const late = http.expectOne(r => r.url === '/api/v1/categories' && r.params.get('type') === 'expense');
+      m.fixture.componentRef.setInput('kind', 'income');
+      await settle(m.fixture);
+      http.expectOne(r => r.url === '/api/v1/categories' && r.params.get('type') === 'income')
+        .flush([{ id: 50, name: 'Sales', type: 'income', children: [{ id: 51, name: 'Shop sales', type: 'income' }] }]);
+      late.flush(CATEGORIES);
+      await settle(m.fixture);
+      const parents = Array.from(el.querySelectorAll<HTMLOptionElement>('select[name="parent"] option')).map(o => o.textContent!.trim());
+      expect(parents).toEqual(['Sales']);
+    });
   });
 
   it('QA D2: in All branches mode the income / expense form redirects (a template link to Expense templates)', () => {
