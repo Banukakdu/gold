@@ -2,7 +2,7 @@ import { Component, OnInit, inject, input, signal } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { AppDateTimePipe } from '../../core/app-date.pipe';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/auth.service';
 import { Membership, RoleRow, UserRow, fieldErrors } from '../../core/models';
 import { errorText } from '../../core/api.interceptor';
@@ -50,6 +50,7 @@ import { CodeInputComponent } from '../account/code-input.component';
             @if (!u.last_login_at && u.status === 'active') { <button type="button" class="ghost" (click)="resend(u)">Resend invitation</button> }
             @if (u.id !== auth.me()?.id) {
               <button type="button" class="ghost" (click)="toggleStatus(u)">{{ u.status === 'active' ? 'Deactivate' : 'Activate' }}</button>
+              <button type="button" class="ghost neg" data-testid="delete-user" (click)="deleteUser(u)">Delete user</button>
             }
             <button type="submit">Save profile</button>
           </div>
@@ -137,6 +138,7 @@ export class UserDetailComponent implements OnInit {
   id = input.required<string>();
   auth = inject(AuthService);
   private http = inject(HttpClient);
+  private router = inject(Router);
   user = signal<UserRow | null>(null);
   notFound = signal(false);
   error = signal('');
@@ -226,6 +228,13 @@ export class UserDetailComponent implements OnInit {
     if (deactivate && !confirm(`Deactivate ${u.name}? They are signed out at once and cannot log in. Their entries and branch access are kept.`)) return;
     this.http.put(`/api/v1/users/${u.id}`, { status: deactivate ? 'inactive' : 'active' }).subscribe({
       next: () => this.done(deactivate ? 'User deactivated.' : 'User activated.'), error: e => this.fail(e) });
+  }
+
+  deleteUser(u: UserRow) {
+    if (!confirm(`Delete ${u.name}? They are signed out, removed from all branches and hidden from the user list. `
+      + `Their past entries keep their name, and the email ${u.email} can be used for a new user.`)) return;
+    this.http.delete(`/api/v1/users/${u.id}`).subscribe({
+      next: () => this.router.navigate(['/users']), error: e => this.fail(e) });
   }
 
   resend(u: UserRow) {

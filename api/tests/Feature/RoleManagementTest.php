@@ -99,12 +99,11 @@ class RoleManagementTest extends UsersAndRolesTestCase
     public function test_ac27_no_delete_endpoints_for_users_roles_or_templates(): void
     {
         foreach (Route::getRoutes() as $r) {
-            if (in_array('DELETE', $r->methods(), true)) {
+            // Users have one DELETE route, a soft delete (the row stays; see UserManagementTest).
+            if (in_array('DELETE', $r->methods(), true) && $r->uri() !== 'api/v1/users/{user}') {
                 $this->assertDoesNotMatchRegularExpression('#users|roles|audit#', $r->uri());
             }
         }
-        $u = $this->userIn($this->kdy, 'Viewer');
-        $this->admin($this->kdy)->deleteJson("/api/v1/users/{$u->id}")->assertStatus(405);
         $this->admin($this->kdy)->deleteJson('/api/v1/roles/'.$this->branchRole($this->kdy, 'Viewer')->id)->assertStatus(405);
     }
 
