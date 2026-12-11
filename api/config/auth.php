@@ -120,4 +120,10 @@ return [
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
 
+    /*
+    | Temporary switch: lets an admin set the password of a new user directly, for servers where
+    | invitation emails cannot be sent yet. Off by default; local/testing always allow it.
+    */
+    'admin_sets_password' => (bool) env('USERS_ADMIN_SETS_PASSWORD', false),
+
 ];

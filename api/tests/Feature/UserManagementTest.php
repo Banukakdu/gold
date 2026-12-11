@@ -384,4 +384,25 @@ class UserManagementTest extends UsersAndRolesTestCase
         }
         $this->assertNull(User::where('email', 'p@example.com')->first());
     }
+
+    public function test_admin_sets_password_switch_allows_password_outside_local(): void
+    {
+        $role = $this->branchRole($this->kdy, 'Cashier');
+        $this->app['env'] = 'production';
+        config(['auth.admin_sets_password' => true]);
+        try {
+            $this->admin($this->kdy)->getJson('/api/v1/me')->assertJsonPath('admin_sets_password', true);
+            $this->admin($this->kdy)->postJson('/api/v1/users', ['name' => 'S', 'email' => 's@example.com', 'password' => 'secret123', 'role_id' => $role->id])
+                ->assertCreated();
+        } finally {
+            $this->app['env'] = 'testing';
+            config(['auth.admin_sets_password' => false]);
+        }
+        $u = User::where('email', 's@example.com')->first();
+        Notification::assertNotSentTo($u, InvitationNotification::class);
+        $log = AuditLog::where('event', 'user.created')->latest('id')->first();
+        $this->assertTrue($log->new_values['password_set_by_admin'] ?? null);
+        $this->assertStringNotContainsString('secret123', json_encode($log->toArray()));
+        $this->flushHeaders()->postJson('/api/v1/auth/login', ['email' => 's@example.com', 'password' => 'secret123'])->assertOk();
+    }
 }

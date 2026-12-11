@@ -84,10 +84,10 @@ class UserController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|email|max:255',
             'phone' => 'nullable|string|max:30',
-            // Password reset spec R10: the shared policy (local/testing only).
+            // Password reset spec R10: the shared policy (local/testing, or the temporary USERS_ADMIN_SETS_PASSWORD switch).
             'password' => ['sometimes', 'string', PasswordRule::defaults(), function ($attr, $value, $fail) {
-                // Accounting review finding 2: nobody sets another person's password outside local/testing.
-                if (! app()->environment(['local', 'testing'])) {
+                // Accounting review finding 2: nobody sets another person's password unless the server allows it.
+                if (! self::adminSetsPassword()) {
                     $fail('Passwords are set by the user through the invitation.');
                 }
             }],
@@ -113,7 +113,8 @@ class UserController extends Controller
             $user->branches()->attach($branchId, ['is_default' => true]);
             setPermissionsTeamId($branchId);
             $user->assignRole($role);
-            AuditLog::record('user.created', $user, null, ['email' => $user->email, 'name' => $user->name, 'branch_id' => $branchId] + $role->snapshot(), $branchId);
+            // The password itself is never logged; only that an admin chose it.
+            AuditLog::record('user.created', $user, null, ['email' => $user->email, 'name' => $user->name, 'branch_id' => $branchId, 'password_set_by_admin' => ! $invite] + $role->snapshot(), $branchId);
 
             return $user;
         });
@@ -269,6 +270,12 @@ class UserController extends Controller
         }
 
         return $user->fresh();
+    }
+
+    /** Whether an admin may set a new user's password instead of sending an invitation. */
+    public static function adminSetsPassword(): bool
+    {
+        return app()->environment(['local', 'testing']) || (bool) config('auth.admin_sets_password');
     }
 
     /**
