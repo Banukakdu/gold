@@ -15,6 +15,8 @@ export interface Me {
   branches: BranchAccess[];
   /** AG-005: the user's own two-factor summary. */
   two_factor?: { enabled: boolean; required: boolean; recovery_codes_left: number };
+  /** Temporary: the server lets admins set a new user's password instead of inviting them. */
+  admin_sets_password?: boolean;
 }
 
 export interface Account {

@@ -26,6 +26,11 @@ import { errorText } from '../../core/api.interceptor';
         @if (errors()['role_id']) { <small class="neg">{{ errors()['role_id'] }}</small> }
         @if (loaded() && !roles().length) { <small class="muted">This branch has no roles you can assign. Create or copy roles first.</small> }
       </label>
+      @if (auth.me()?.admin_sets_password) {
+        <label>Password <input type="password" name="password" [(ngModel)]="m.password" autocomplete="new-password" maxlength="255" />
+          <small class="muted">Leave empty to send an invitation email instead.</small>
+          @if (errors()['password']) { <small class="neg">{{ errors()['password'] }}</small> }</label>
+      }
       @if (existingId() !== null) {
         <div class="alert wide">
           @if (auth.isSuperAdmin()) {
@@ -36,7 +41,10 @@ import { errorText } from '../../core/api.interceptor';
         </div>
       }
       @if (error()) { <div class="alert wide">{{ error() }}</div> }
-      <p class="muted wide">An invitation email is sent so the user can set their password.</p>
+      <p class="muted wide">
+        @if (m.password) { The user signs in with the password you set; no invitation is sent. }
+        @else { An invitation email is sent so the user can set their password. }
+      </p>
       <div class="wide actions"><button type="submit" [disabled]="busy()">Save</button></div>
     </form>
   `,
@@ -51,7 +59,7 @@ export class UserFormComponent implements OnInit {
   error = signal('');
   existingId = signal<number | null>(null);
   busy = signal(false);
-  m: { name: string; email: string; phone: string; role_id: number | null } = { name: '', email: '', phone: '', role_id: null };
+  m: { name: string; email: string; phone: string; role_id: number | null; password: string } = { name: '', email: '', phone: '', role_id: null, password: '' };
 
   ngOnInit() {
     // Active roles of this branch only, no templates, nothing with permissions the actor lacks (spec 4.2).
@@ -66,7 +74,8 @@ export class UserFormComponent implements OnInit {
     this.errors.set({});
     this.error.set('');
     this.existingId.set(null);
-    this.http.post<{ id: number }>('/api/v1/users', this.m).subscribe({
+    const { password, ...rest } = this.m;
+    this.http.post<{ id: number }>('/api/v1/users', password ? { ...rest, password } : rest).subscribe({
       next: u => this.router.navigate(['/users', u.id]),
       error: (e: HttpErrorResponse) => {
         this.busy.set(false);

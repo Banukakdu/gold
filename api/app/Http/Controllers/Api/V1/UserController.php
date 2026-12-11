@@ -36,7 +36,7 @@ class UserController extends Controller
         $branchId = app(BranchContext::class)->branchId;
         $f = $request->validate(['q' => 'nullable|string|max:100', 'status' => 'nullable|in:active,inactive']);
 
-        $q = User::query()->orderBy('name')
+        $q = User::query()->where('status', '!=', 'deleted')->orderBy('name')
             ->when($branchId, fn ($q) => $q->whereHas('branches', fn ($b) => $b->where('branches.id', $branchId)))
             ->when($f['q'] ?? null, function ($q, $v) {
                 // Escape LIKE wildcards; '!' works as escape character on MySQL and SQLite.
@@ -84,10 +84,10 @@ class UserController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|email|max:255',
             'phone' => 'nullable|string|max:30',
-            // Password reset spec R10: the shared policy (local/testing only).
+            // Password reset spec R10: the shared policy (local/testing, or the temporary USERS_ADMIN_SETS_PASSWORD switch).
             'password' => ['sometimes', 'string', PasswordRule::defaults(), function ($attr, $value, $fail) {
-                // Accounting review finding 2: nobody sets another person's password outside local/testing.
-                if (! app()->environment(['local', 'testing'])) {
+                // Accounting review finding 2: nobody sets another person's password unless the server allows it.
+                if (! self::adminSetsPassword()) {
                     $fail('Passwords are set by the user through the invitation.');
                 }
             }],
@@ -113,7 +113,8 @@ class UserController extends Controller
             $user->branches()->attach($branchId, ['is_default' => true]);
             setPermissionsTeamId($branchId);
             $user->assignRole($role);
-            AuditLog::record('user.created', $user, null, ['email' => $user->email, 'name' => $user->name, 'branch_id' => $branchId] + $role->snapshot(), $branchId);
+            // The password itself is never logged; only that an admin chose it.
+            AuditLog::record('user.created', $user, null, ['email' => $user->email, 'name' => $user->name, 'branch_id' => $branchId, 'password_set_by_admin' => ! $invite] + $role->snapshot(), $branchId);
 
             return $user;
         });
@@ -130,6 +131,7 @@ class UserController extends Controller
     /** Add an existing user to the active branch, or change their role there (AG-020, E3, B3). */
     public function assignRole(Request $request, User $user)
     {
+        abort_if($user->status === 'deleted', 404, 'User not found.');
         $me = $request->user();
         $branchId = app(BranchContext::class)->branchId;
         abort_if($branchId === null, 400, 'Select a branch.');
@@ -161,6 +163,7 @@ class UserController extends Controller
     /** N2: remove the membership of the active branch; the user record and their entries stay. */
     public function removeFromBranch(Request $request, User $user)
     {
+        abort_if($user->status === 'deleted', 404, 'User not found.');
         $me = $request->user();
         $branchId = app(BranchContext::class)->branchId;
         abort_if($branchId === null, 400, 'Select a branch.');
@@ -271,6 +274,51 @@ class UserController extends Controller
         return $user->fresh();
     }
 
+    /** Whether an admin may set a new user's password instead of sending an invitation. */
+    public static function adminSetsPassword(): bool
+    {
+        return app()->environment(['local', 'testing']) || (bool) config('auth.admin_sets_password');
+    }
+
+    /**
+     * Soft delete: the user disappears from lists and cannot sign in, but the row stays so entries and the
+     * audit trail keep their name. Branch access is removed and the email is freed for a new user.
+     */
+    public function destroy(Request $request, User $user)
+    {
+        $me = $request->user();
+        $branchId = app(BranchContext::class)->branchId;
+        $this->assertSuperAdminTarget($me, $user);
+        $this->assertVisible($me, $user, $branchId);
+        $this->assertManagesEverywhere($me, $user);
+        if ($me->id === $user->id) {
+            throw ValidationException::withMessages(['access' => 'You cannot delete yourself.']);
+        }
+        $old = ['name' => $user->name, 'email' => $user->email, 'status' => $user->status,
+            'branches' => $user->branches()->pluck('branches.id')->map(fn ($id) => (int) $id)->all()];
+
+        DB::transaction(function () use ($user, $me, $old, $branchId) {
+            foreach ($old['branches'] as $b) {
+                BranchAdmins::assertNotLast($b, [$user->id]);
+            }
+            Password::broker()->getRepository()->delete($user);
+            $user->tokens()->delete();
+            TwoFactor::consumeOpenChallenges($user);
+            foreach (['model_has_roles', 'model_has_permissions'] as $table) {
+                DB::table($table)->where('model_type', User::class)->where('model_id', $user->id)->delete();
+            }
+            $user->branches()->detach();
+            $user->forceFill([
+                'status' => 'deleted', 'deleted_at' => now(), 'deleted_by' => $me->id, 'deleted_email' => $user->email,
+                'email' => "deleted-{$user->id}-".now()->timestamp.'@deleted.invalid',
+            ])->save();
+            AuditLog::record('user.deleted', $user, $old, ['status' => 'deleted'], $branchId);
+        });
+        AccessAlerts::notify('user.deleted', $branchId, "{$old['name']} <{$old['email']}>", ['status' => $old['status']], ['status' => 'deleted']);
+
+        return ['ok' => true];
+    }
+
     /**
      * AG-005 section 2 / S8: the 2FA summary per user, returned to Super Admins only.
      *
@@ -347,6 +395,7 @@ class UserController extends Controller
     /** B1: non-Super Admins only reach members of the active branch. */
     private function assertVisible(User $me, User $user, ?int $branchId): void
     {
+        abort_if($user->status === 'deleted', 404, 'User not found.');
         if (! $me->is_super_admin) {
             abort_unless($branchId && $user->isMemberOf($branchId), 404, 'User not found.');
         }
