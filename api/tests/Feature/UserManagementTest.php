@@ -405,4 +405,45 @@ class UserManagementTest extends UsersAndRolesTestCase
         $this->assertStringNotContainsString('secret123', json_encode($log->toArray()));
         $this->flushHeaders()->postJson('/api/v1/auth/login', ['email' => 's@example.com', 'password' => 'secret123'])->assertOk();
     }
+
+    public function test_delete_user_is_soft_and_frees_the_email(): void
+    {
+        $role = $this->branchRole($this->kdy, 'Cashier');
+        $u = User::factory()->create(['status' => 'active', 'email' => 'gone@example.com', 'password' => 'secret123']);
+        $u->branches()->attach($this->kdy->id, ['is_default' => true]);
+        setPermissionsTeamId($this->kdy->id);
+        $u->assignRole($role);
+        $u->createToken('web');
+
+        $this->admin($this->kdy)->deleteJson("/api/v1/users/{$u->id}")->assertOk();
+
+        $row = User::find($u->id);
+        $this->assertNotNull($row, 'the row is kept');
+        $this->assertSame('deleted', $row->status);
+        $this->assertSame('gone@example.com', $row->deleted_email);
+        $this->assertNotNull($row->deleted_at);
+        $this->assertSame(0, $row->tokens()->count());
+        $this->assertSame(0, $row->branches()->count());
+        $this->assertDatabaseHas('audit_logs', ['event' => 'user.deleted', 'auditable_id' => $u->id]);
+
+        // Hidden from the list and detail, cannot sign in.
+        $emails = collect($this->admin($this->kdy)->getJson('/api/v1/users')->json('data'))->pluck('email');
+        $this->assertNotContains($row->email, $emails);
+        $this->admin($this->kdy)->getJson("/api/v1/users/{$u->id}")->assertNotFound();
+        $this->admin($this->kdy)->deleteJson("/api/v1/users/{$u->id}")->assertNotFound();
+        $this->flushHeaders()->postJson('/api/v1/auth/login', ['email' => 'gone@example.com', 'password' => 'secret123'])->assertStatus(422);
+
+        // The email can be used for a new user.
+        $this->admin($this->kdy)->postJson('/api/v1/users', ['name' => 'New', 'email' => 'gone@example.com', 'password' => 'secret123', 'role_id' => $role->id])
+            ->assertCreated();
+    }
+
+    public function test_cannot_delete_yourself_or_a_super_admin(): void
+    {
+        $this->admin($this->kdy)->deleteJson("/api/v1/users/{$this->admin->id}")->assertStatus(422);
+        $branchAdmin = $this->userWith($this->kdy, $this->branchRole($this->kdy, 'Branch Admin'));
+        $this->admin->branches()->syncWithoutDetaching([$this->kdy->id]);
+        $this->as($branchAdmin, $this->kdy)->deleteJson("/api/v1/users/{$this->admin->id}")->assertForbidden();
+        $this->assertSame('active', $this->admin->fresh()->status);
+    }
 }
