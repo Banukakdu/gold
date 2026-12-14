@@ -1,5 +1,6 @@
 import { Component, OnInit, inject, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import { AppDatePipe } from '../../core/app-date.pipe';
 import { AuthService } from '../../core/auth.service';
 import { MoneyPipe, TYPE_LABELS } from '../../core/money.pipe';
@@ -32,7 +33,7 @@ interface Dash {
 
       <!-- AG-052 S2: needs transaction.view as well as report.dashboard. -->
       <!-- AG-064 S3 / S4: expense approvals next to them. -->
-      @if (auth.can('transaction.view')) { <ag-transfer-approvals /> <ag-expense-approvals /> <ag-transfer-receipts /> }
+      @if (auth.can('transaction.view')) { <ag-transfer-approvals (posted)="load()" /> <ag-expense-approvals (posted)="load()" /> <ag-transfer-receipts /> }
 
       <section class="grid2">
         <div class="card">
@@ -83,6 +84,7 @@ export class DashboardComponent implements OnInit {
   private http = inject(HttpClient);
   d = signal<Dash | null>(null);
   error = signal('');
+  private sub?: Subscription;
 
   bars = computed(() => {
     const d = this.d();
@@ -96,8 +98,16 @@ export class DashboardComponent implements OnInit {
 
   private trendMax = computed(() => Math.max(1, ...(this.d()?.trend ?? []).flatMap(m => [+m.income, +m.expense])));
 
-  ngOnInit() {
-    this.http.get<Dash>('/api/v1/dashboard').subscribe({ next: d => this.d.set(d), error: () => this.error.set('Could not load the dashboard.') });
+  ngOnInit() { this.load(); }
+
+  /** Also called after an approval posts money, so the KPIs and balances update without a page refresh.
+   *  The old figures stay on screen until the new ones arrive; a newer load replaces an older one still in flight. */
+  load() {
+    this.sub?.unsubscribe();
+    this.sub = this.http.get<Dash>('/api/v1/dashboard').subscribe({
+      next: d => { this.d.set(d); this.error.set(''); },
+      error: () => { if (!this.d()) this.error.set('Could not load the dashboard.'); },
+    });
   }
 
   pct(v: string) { return (+v / this.trendMax()) * 100; }

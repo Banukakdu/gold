@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, output, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { RouterLink } from '@angular/router';
 import { AppDatePipe } from '../../core/app-date.pipe';
@@ -166,7 +166,7 @@ export function signedCents(v: string | null | undefined): number {
     } @else if (error()) { <div class="alert">{{ error() }}</div> }
 
     @if (dialog(); as d) {
-      <ag-approval-dialog [target]="d.target" [mode]="d.mode" (done)="done($event)" (cancelled)="dialog.set(null)" (refused)="load()" />
+      <ag-approval-dialog [target]="d.target" [mode]="d.mode" (done)="done($event)" (cancelled)="dialog.set(null)" (refused)="refused()" />
     }
   `,
 })
@@ -180,6 +180,8 @@ export class ExpenseApprovalsComponent implements OnInit {
   mineErr = signal('');
   busy = signal(false);
   dialog = signal<{ target: ApprovalTarget; mode: 'approve' | 'reject' } | null>(null);
+  /** Fires when an approval posted (or may have posted) money, so the dashboard reloads its balances without an F5. */
+  posted = output<void>();
 
   ngOnInit() { this.load(); }
 
@@ -221,7 +223,11 @@ export class ExpenseApprovalsComponent implements OnInit {
     this.dialog.set(null);
     this.ok.set(mode === 'approve' ? `${res.ref_no} approved and posted.` : `${res.ref_no} rejected.`);
     this.load();
+    if (mode === 'approve') this.posted.emit();
   }
+
+  /** A 422 (decided meanwhile, funds or lock check): reload the list, and the balances in case someone else approved it. */
+  refused() { this.load(); this.posted.emit(); }
 
   cancel(t: ExpenseRow) {
     if (this.busy()) return;

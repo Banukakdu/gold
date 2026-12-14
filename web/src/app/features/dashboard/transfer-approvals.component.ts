@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, inject, output, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { RouterLink } from '@angular/router';
 import { AppDatePipe } from '../../core/app-date.pipe';
@@ -114,6 +114,8 @@ export class TransferApprovalsComponent implements OnInit {
   mineErr = signal('');
   busy = signal(false);
   dialog = signal<{ target: ApprovalTarget; mode: 'approve' | 'reject' } | null>(null);
+  /** Fires when an approval posted (or may have posted) money, so the dashboard reloads its balances without an F5. */
+  posted = output<void>();
 
   ngOnInit() { this.load(); }
 
@@ -160,10 +162,12 @@ export class TransferApprovalsComponent implements OnInit {
     this.dialog.set(null);
     this.ok.set(mode === 'approve' ? `${res.ref_no} approved and posted.` : `${res.ref_no} rejected.`);
     this.load();
+    if (mode === 'approve') this.posted.emit();
   }
 
-  /** A 422 for a request decided meanwhile (or a failed funds / lock check): the message stays in the dialog; reload. */
-  refused(_message: string) { this.load(); }
+  /** A 422 for a request decided meanwhile (or a failed funds / lock check): the message stays in the dialog; reload.
+   *  Someone else may have approved it meanwhile, so the balances reload too. */
+  refused(_message: string) { this.load(); this.posted.emit(); }
 
   cancel(t: Row) {
     if (this.busy()) return;
