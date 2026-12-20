@@ -19,9 +19,10 @@ interface Statement {
   standalone: true,
   imports: [FormsModule, MoneyPipe, AppDatePipe, RouterLink],
   template: `
+    <p class="att-back no-print"><a routerLink="/accounts">Back to accounts</a></p>
     @if (s(); as s) { <h1>{{ s.account.branch.code }} · {{ s.account.code ? s.account.code + ' ' : '' }}{{ s.account.name }} <small class="muted">{{ isMoney(s) ? 'statement' : 'ledger' }}</small></h1> }
     <form class="filters" (ngSubmit)="load()">
-      <input type="date" name="from" [(ngModel)]="from" /> <input type="date" name="to" [(ngModel)]="to" />
+      <label>From <input type="date" name="from" [(ngModel)]="from" /></label> <label>To <input type="date" name="to" [(ngModel)]="to" /></label>
       <label><input type="checkbox" name="include_voided" [(ngModel)]="showVoided" (ngModelChange)="load()" style="width:auto" /> Show voided</label>
       <button type="submit">Show</button> <button type="button" class="ghost" (click)="print()">Print</button>
     </form>
@@ -34,7 +35,7 @@ interface Statement {
             <tr class="sub"><td [attr.colspan]="isBank(s) ? 7 : 6">Opening balance</td><td class="num">{{ bal(s, s.opening_balance) }}</td></tr>
             @for (e of s.entries; track $index) {
               <tr>
-                <td>{{ e.date | appDate }}</td><td class="mono"><a [routerLink]="['/transactions', e.transaction_id]">{{ e.ref_no }}</a></td><td>{{ label(e.type) }} @if (e.status === 'void') { <span class="tag" data-s="void">Void</span> }</td><td>{{ e.description }}</td>
+                <td class="nowrap">{{ e.date | appDate }}</td><td class="mono"><a [routerLink]="['/transactions', e.transaction_id]">{{ e.ref_no }}</a></td><td>{{ label(e.type) }} @if (e.status === 'void') { <span class="tag" data-s="void">Void</span> }</td><td>{{ e.description }}</td>
                 <td class="num pos">{{ +e.in ? (e.in | money) : '' }}</td><td class="num neg">{{ +e.out ? (e.out | money) : '' }}</td>
                 @if (isBank(s)) { <td>{{ e.cleared_date ? (e.cleared_date | appDate) : '—' }}</td> }
                 <td class="num">{{ bal(s, e.balance) }}</td>

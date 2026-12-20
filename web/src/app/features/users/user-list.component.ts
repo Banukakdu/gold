@@ -15,11 +15,12 @@ import { errorText } from '../../core/api.interceptor';
     <h1>Users</h1>
     <form class="filters" (ngSubmit)="load(1)">
       <input name="q" placeholder="Search name or email" [(ngModel)]="f.q" />
-      <select name="status" [(ngModel)]="f.status">
+      <label>Status <select name="status" [(ngModel)]="f.status">
         <option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option>
-      </select>
-      <button type="submit">Filter</button>
+      </select></label>
+      <button type="submit" class="ghost">Filter</button>
       @if (auth.can('user.create')) {
+        <span class="spacer"></span>
         @if (auth.isAllBranches()) {
           <button type="button" disabled title="Select a branch to add a user">New user</button>
           <span class="muted">Select a branch to add a user</span>

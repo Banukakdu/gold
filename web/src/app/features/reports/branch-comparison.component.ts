@@ -21,9 +21,9 @@ interface Comparison extends ReportMeta { rows: (Figures & { branch: ReportBranc
   template: `
     <h1>Branch Comparison</h1>
     <form class="filters" (ngSubmit)="load()">
-      <select name="ptype" [(ngModel)]="ptype">
+      <label>Period <select name="ptype" [(ngModel)]="ptype">
         <option value="month">Month</option><option value="quarter">Quarter</option><option value="year">Year (calendar)</option><option value="custom">Custom</option>
-      </select>
+      </select></label>
       @switch (ptype) {
         @case ('month') { <input type="month" name="month" [(ngModel)]="p.month" required /> }
         @case ('quarter') {

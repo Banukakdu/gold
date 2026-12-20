@@ -16,7 +16,7 @@ const MONEY_KEYS = ['income.create', 'expense.create', 'transfer.create', 'incom
   standalone: true,
   imports: [FormsModule, RouterLink],
   template: `
-    <p><a routerLink="/roles">← Roles</a></p>
+    <p class="att-back"><a routerLink="/roles">Back to roles</a></p>
     @if (notFound()) {
       <div class="alert">Role not found.</div>
     } @else {

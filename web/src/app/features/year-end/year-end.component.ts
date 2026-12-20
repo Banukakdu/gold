@@ -54,8 +54,8 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
           <tbody>
             @for (y of ys; track y.start_year) {
               <tr>
-                <td><b>{{ y.label }}</b></td>
-                <td>{{ settings.date(y.start) }} – {{ settings.date(y.end) }}</td>
+                <td class="nowrap"><b>{{ y.label }}</b></td>
+                <td class="nowrap">{{ settings.date(y.start) }} – {{ settings.date(y.end) }}</td>
                 <td><span class="tag" [attr.data-s]="y.status">{{ statusName(y.status) }}</span>
                   @if (y.status === 'reopened' && y.history.length) { <div class="muted" style="font-size:12px">{{ last(y)?.reopen_reason }}</div> }
                   @if (y.checks.length && y.status !== 'closed') {

@@ -96,7 +96,7 @@ export function bankCheckLines(rows: CheckReviewRow[]): string[] {
                 @for (col of columns(); track col.id) {
                   @let c = cell(p, col.id);
                   <td>
-                    <div>{{ c.text }}</div>
+                    <div><span class="tag" [attr.data-s]="c.text === 'Open' ? 'pl-open' : 'pl-locked'">{{ c.text }}</span></div>
                     @if (c.sub) { <small class="muted">{{ c.sub }}</small> }
                     <div>
                       @if (c.action; as a) {

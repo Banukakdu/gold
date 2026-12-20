@@ -23,20 +23,24 @@ import { NotificationBellComponent } from './notification-bell.component';
         @if (!required()) {
         <nav>
           <a routerLink="/dashboard" routerLinkActive="on">Dashboard</a>
-          @if (auth.can('transaction.view')) { <a routerLink="/transactions" routerLinkActive="on">Transactions</a> }
+          @if (auth.can('transaction.view') || auth.can('income.create') || auth.can('expense.create') || auth.can('expense.edit') || auth.can('transfer.create') || auth.isSuperAdmin()) { <div class="nav-group" aria-hidden="true">Money</div> }
+          @if (auth.can('transaction.view')) { <a routerLink="/transactions" [class.on]="onTxnList()">Transactions</a> }
           @if (!auth.isAllBranches() && auth.can('income.create')) { <a routerLink="/transactions/new/income" routerLinkActive="on">Record income</a> }
           @if (!auth.isAllBranches() && auth.can('expense.create')) { <a routerLink="/transactions/new/expense" routerLinkActive="on">Record expense</a> }
           @if (auth.can('expense.create') || auth.can('expense.edit')) { <a routerLink="/expense-templates" routerLinkActive="on" class="subnav">Expense templates</a> }
           @if (auth.can('transfer.create')) { <a routerLink="/transfers/new" routerLinkActive="on">Transfer money</a> }
           @if (auth.isSuperAdmin()) { <a routerLink="/allocations/new" routerLinkActive="on">Fund a branch</a> }
-          @if (auth.can('account.view')) { <a routerLink="/accounts" routerLinkActive="on">Accounts</a> }
+          @if (auth.can('account.view') || auth.can('account.reconcile') || auth.can('category.manage')) { <div class="nav-group" aria-hidden="true">Accounts</div> }
+          @if (auth.can('account.view')) { <a routerLink="/accounts" [class.on]="onAccounts()">Accounts</a> }
           @if (auth.can('account.reconcile')) { <a routerLink="/accounts/reconcile" routerLinkActive="on" class="subnav">Bank reconciliation</a> }
           @if (auth.can('account.view')) { <a routerLink="/chart-of-accounts" routerLinkActive="on" class="subnav">Chart of accounts</a> }
           @if (auth.can('category.manage')) { <a routerLink="/categories" routerLinkActive="on" class="subnav">Categories</a> }
+          @if (auth.can('report.view') || auth.can('report.export') || auth.can('audit.view') || auth.isSuperAdmin()) { <div class="nav-group" aria-hidden="true">Reports</div> }
           @if (auth.can('report.view')) { <a routerLink="/reports" routerLinkActive="on">Reports</a> }
           @if (auth.isSuperAdmin() || auth.can('report.export')) { <a routerLink="/exports" routerLinkActive="on" class="subnav">Exports</a> }
           @if (auth.isSuperAdmin()) { <a routerLink="/scheduled-reports" routerLinkActive="on" class="subnav">Scheduled reports</a> }
           @if (auth.can('audit.view')) { <a routerLink="/audit-log" routerLinkActive="on">Audit log</a> }
+          @if (auth.isSuperAdmin() || auth.can('user.view') || auth.can('role.view')) { <div class="nav-group" aria-hidden="true">Administration</div> }
           @if (auth.isSuperAdmin()) { <a routerLink="/period-locks" routerLinkActive="on">Period locks</a> }
           @if (auth.isSuperAdmin()) { <a routerLink="/year-end" routerLinkActive="on">Year-end</a> }
           @if (auth.isSuperAdmin()) { <a routerLink="/settings" routerLinkActive="on">Settings</a> }
@@ -107,6 +111,9 @@ export class ShellComponent implements OnInit {
   /** The outlet is keyed on the active branch; AG-088: the scheduled reports pages are not reloaded by a branch switch. */
   /** AG-005 F4 / S5: /account/security?required=1 shows no menu, no branch switcher and no bell. */
   required = computed(() => /^\/account\/security\?(.*&)?required=1(&|$)/.test(this.url()));
+  /** UI polish: "Transactions" is not also highlighted on the Record income / Record expense pages. */
+  onTxnList = computed(() => /^\/transactions(\/(?!new\/)|\?|$)/.test(this.url()));
+  onAccounts = computed(() => /^\/accounts(\/\d+\/statement|\?|$|\/?$)/.test(this.url()));
   menuOpen = signal(false);
   /** True while switch() redirects away from a page the new branch may not open (QA D1). */
   leaving = signal(false);
