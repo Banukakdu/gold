@@ -52,7 +52,7 @@ interface Comparison extends ReportMeta { rows: (Figures & { branch: ReportBranc
           <thead><tr><th>Branch</th>@for (c of cols; track c[0]) { <th class="num">{{ c[1] }}</th> }</tr></thead>
           <tbody>
             @for (row of r.rows; track row.branch.id) {
-              <tr><td>{{ row.branch.code }} · {{ row.branch.name }} @if (row.branch.status !== 'active') { <span class="tag" data-s="inactive">Inactive</span> }</td>
+              <tr><td class="bc-name">{{ row.branch.code }} · {{ row.branch.name }} @if (row.branch.status !== 'active') { <span class="tag" data-s="inactive">Inactive</span> }</td>
                 @for (c of cols; track c[0]) { <td class="num" [class.neg]="+row[c[0]] < 0">{{ row[c[0]] | money }}</td> }</tr>
             } @empty { <tr><td [attr.colspan]="cols.length + 1" class="muted">No branches to show.</td></tr> }
             <tr class="sub"><td>Total</td>@for (c of cols; track c[0]) { <td class="num">{{ r.total[c[0]] | money }}</td> }</tr>

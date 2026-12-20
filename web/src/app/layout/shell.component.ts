@@ -1,4 +1,4 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
@@ -118,6 +118,17 @@ export class ShellComponent implements OnInit {
   /** True while switch() redirects away from a page the new branch may not open (QA D1). */
   leaving = signal(false);
   outletKey = computed(() => (/^\/scheduled-reports(\/|\?|$)/.test(this.url()) ? 'scheduled-reports' : this.auth.activeBranchId()));
+
+  constructor() {
+    // UI polish: at phone width the menu is one sideways-scrolling row; bring the current page's item into view.
+    effect(() => {
+      this.url();
+      setTimeout(() => {
+        if (typeof window === 'undefined' || !window.matchMedia?.('(max-width: 760px)').matches) return;
+        document.querySelector<HTMLElement>('.side nav a.on')?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+      });
+    });
+  }
 
   ngOnInit() { this.settings.load(); }
 
