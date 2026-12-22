@@ -16,6 +16,8 @@ export interface PublicSettings {
   current_fiscal_year: FiscalYearInfo;
   /** AG-051 R2: transfers above this amount need Main's approval; null = never. */
   transfer_approval_threshold?: string | null;
+  /** Default-limit spec S1: company default expense approval limit; null = no company default. */
+  expense_approval_default_threshold?: string | null;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -30,9 +30,46 @@ interface FullSettings extends Omit<PublicSettings, 'logo'> {
   /** AG-005 S6. */
   two_factor_required_for_admins: boolean;
   two_factor_pending_admins: { count: number; users: { id: number; name: string; email: string }[] };
+  /** Default-limit spec S1 / R6 / accounting review MUST 1. */
+  expense_approval_default_threshold: string | null;
+  expense_approval_default_branches: BranchRef[];
+  expense_approval_other_branches: OtherBranch[];
+  expense_approval_default_warning: string | null;
 }
+export interface BranchRef { id: number; code: string; name: string }
+export interface OtherBranch extends BranchRef { mode: 'own' | 'none'; own_threshold: string | null }
 type Editable = 'company_name' | 'currency_code' | 'date_format' | 'fiscal_year_start_month' | 'transfer_receipt_required' | 'transfer_approval_threshold'
-  | 'two_factor_required_for_admins';
+  | 'two_factor_required_for_admins' | 'expense_approval_default_threshold';
+
+const LIMIT = /^\d{1,13}(\.\d{1,2})?$/;
+export const LIMIT_ERROR = 'Enter an amount of 0 or more with up to 2 decimals, or leave it empty.';
+
+/** "50000.5" -> 5000050 cents without floating point; null for empty. */
+export function limitCents(v: string | null | undefined): number | null {
+  const t = String(v ?? '').trim();
+  if (t === '') return null;
+  const [i, d = ''] = t.split('.');
+  return Number(i) * 100 + Number((d + '00').slice(0, 2));
+}
+
+/** A limit for display: "30,000.00", or "never" when empty. */
+export function limitText(v: string | null | undefined): string {
+  const c = limitCents(v);
+  if (c === null) return 'never';
+  return (c / 100).toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** R10 confirm dialog content for a change of the company default from `before` to `after`. */
+export function defaultChangeDialog(before: string | null, after: string | null, uses: BranchRef[], others: OtherBranch[]) {
+  const b = limitCents(before), a = limitCents(after);
+  const loosens = b !== null && (a === null || a > b);
+  return {
+    title: loosens ? `This loosens expense approval in ${uses.length} ${uses.length === 1 ? 'branch' : 'branches'}` : 'Change the company expense approval limit?',
+    lines: uses.map(u => `${u.code}: ${limitText(before)} -> ${limitText(after)}`),
+    note: 'Pending requests are not changed.' + (others.length
+      ? ` Branches with their own limit or no approval are not affected: ${others.map(o => o.code).join(', ')}.` : ''),
+  };
+}
 
 const MAX_LOGO = 1024 * 1024;
 const SAMPLE = '2026-10-05';
@@ -161,9 +198,19 @@ const SAMPLE = '2026-10-05';
           <div class="changed">{{ changed('two_factor_required_for_admins') }}</div>
         </fieldset>
 
+        <!-- Default-limit spec S1 -->
         <fieldset>
           <legend>Approvals</legend>
-          <span class="muted">Expense approval thresholds are set here when expense approval (AG-064) is released.</span>
+          <label>Expenses above this amount need approval (company default)
+            <input name="expense_approval_default_threshold" inputmode="decimal" [(ngModel)]="form.expense_approval_default_threshold" placeholder="Never" />
+            @if (err()['expense_approval_default_threshold']) { <span class="neg">{{ err()['expense_approval_default_threshold'] }}</span> }
+          </label>
+          <small class="muted">Leave empty for no company default. 0 means every expense. Used by branches set to 'Use company default'; a branch
+            can have its own limit or no approval on Branches > Edit. Super Admin expenses are never held.</small>
+          <div class="ead-applies">{{ appliesText() }}</div>
+          @if (s.expense_approval_default_warning) { <div class="warn">{{ s.expense_approval_default_warning }}</div> }
+          @if (othersText()) { <div class="ead-others">{{ othersText() }}</div> }
+          <div class="changed">{{ changed('expense_approval_default_threshold') }}</div>
         </fieldset>
 
         <div style="display:flex;gap:8px">
@@ -172,6 +219,21 @@ const SAMPLE = '2026-10-05';
         </div>
       </form>
     } @else if (!msg()) { <p class="muted">Loading...</p> }
+    @if (confirmDefault(); as d) {
+      <!-- R10 (accounting review MUST 1): confirm before the company default changes. -->
+      <div class="att-backdrop" (click)="confirmDefault.set(null)"></div>
+      <div class="card att-dialog ap-dialog" role="dialog" aria-modal="true" aria-labelledby="ead-title">
+        <h2 id="ead-title">{{ d.title }}</h2>
+        <ul class="ead-lines">
+          @for (l of d.lines; track l) { <li>{{ l }}</li> } @empty { <li class="muted">No branch uses the company default.</li> }
+        </ul>
+        <p class="muted">{{ d.note }}</p>
+        <div class="att-dialog-actions">
+          <button type="button" class="ghost" (click)="confirmDefault.set(null)">Cancel</button>
+          <button type="button" (click)="confirmedDefault()">Save</button>
+        </div>
+      </div>
+    }
     @if (stepUp()) {
       <app-step-up-dialog title="Confirm the change"
         [text]="auth.me()?.two_factor?.enabled ? 'Changing two-factor sign-in for admins needs your password and current code.' : 'Changing two-factor sign-in for admins needs your password.'"
@@ -188,10 +250,14 @@ export class SettingsComponent implements OnInit {
   stepUp = signal(false);
   stepUpErrors = signal<Record<string, string>>({});
   stepUpAlert = signal('');
+  /** R10: the open confirm dialog of a company default change, null when closed. */
+  confirmDefault = signal<ReturnType<typeof defaultChangeDialog> | null>(null);
+  private defaultConfirmed = false;
   months = MONTH_NAMES;
   s = signal<FullSettings | null>(null);
   form: Record<Editable, string | number | boolean> = { company_name: '', currency_code: '', date_format: '', fiscal_year_start_month: 4,
-    transfer_receipt_required: false, transfer_approval_threshold: '', two_factor_required_for_admins: false };
+    transfer_receipt_required: false, transfer_approval_threshold: '', two_factor_required_for_admins: false,
+    expense_approval_default_threshold: '' };
   msg = signal('');
   ok = signal('');
   logoMsg = signal('');
@@ -220,7 +286,8 @@ export class SettingsComponent implements OnInit {
     if (!s) return;
     this.form = { company_name: s.company_name, currency_code: s.currency_code, date_format: s.date_format,
       fiscal_year_start_month: Number(s.fiscal_year_start_month), transfer_receipt_required: !!s.transfer_receipt_required,
-      transfer_approval_threshold: s.transfer_approval_threshold ?? '', two_factor_required_for_admins: !!s.two_factor_required_for_admins };
+      transfer_approval_threshold: s.transfer_approval_threshold ?? '', two_factor_required_for_admins: !!s.two_factor_required_for_admins,
+      expense_approval_default_threshold: s.expense_approval_default_threshold ?? '' };
     this.err.set({});
   }
 
@@ -241,12 +308,28 @@ export class SettingsComponent implements OnInit {
     if (!!this.form.two_factor_required_for_admins !== !!s.two_factor_required_for_admins) {
       out.two_factor_required_for_admins = !!this.form.two_factor_required_for_admins;
     }
+    // Default-limit spec S1: compared in cents ("30000" and "30000.00" are the same value); '' = no company default.
+    const def = String(this.form.expense_approval_default_threshold ?? '').trim();
+    if (!LIMIT.test(def) && def !== '') out.expense_approval_default_threshold = def;
+    else if (limitCents(def) !== limitCents(s.expense_approval_default_threshold)) out.expense_approval_default_threshold = def;
     return out;
   }
 
   async save(stepUp?: StepUpAnswer) {
     const changes = this.changes();
     if (!Object.keys(changes).length || this.busy()) return;
+    // Default-limit spec S1 / R10: check the format, then confirm the branches the change moves (Cancel saves nothing).
+    if (changes.expense_approval_default_threshold !== undefined && !stepUp) {
+      const v = String(changes.expense_approval_default_threshold);
+      if (v !== '' && !LIMIT.test(v)) { this.err.set({ expense_approval_default_threshold: LIMIT_ERROR }); return; }
+      if (!this.defaultConfirmed) {
+        const s = this.s()!;
+        this.confirmDefault.set(defaultChangeDialog(s.expense_approval_default_threshold, v, s.expense_approval_default_branches,
+          s.expense_approval_other_branches));
+        return;
+      }
+    }
+    this.defaultConfirmed = false;
     // AG-005 S6: changing the 2FA switch first asks for the password (and code when the Super Admin has 2FA on).
     if (changes.two_factor_required_for_admins !== undefined && !stepUp) {
       this.stepUpErrors.set({});
@@ -306,6 +389,29 @@ export class SettingsComponent implements OnInit {
       await this.load();
       this.ok.set('Logo removed.');
     } catch (e) { this.logoMsg.set(errorText(e)); } finally { this.busy.set(false); }
+  }
+
+  /** R10 "Save": continue with the save (the step-up and other confirmations still apply). */
+  confirmedDefault() {
+    this.confirmDefault.set(null);
+    this.defaultConfirmed = true;
+    this.save();
+  }
+
+  /** S1: "Applies to 2 branches: GAL, MAIN." */
+  appliesText(): string {
+    const b = this.s()?.expense_approval_default_branches ?? [];
+    if (!b.length) return 'No branch uses the company default.';
+    return `Applies to ${b.length} ${b.length === 1 ? 'branch' : 'branches'}: ${b.map(x => x.code).join(', ')}.`;
+  }
+
+  /** S1 (MUST 1): "Not using the company default: Own limit KDY 100,000.00. No approval needed: GAL." */
+  othersText(): string {
+    const o = this.s()?.expense_approval_other_branches ?? [];
+    if (!o.length) return '';
+    const own = o.filter(x => x.mode === 'own').map(x => `${x.code} ${limitText(x.own_threshold)}`);
+    const none = o.filter(x => x.mode === 'none').map(x => x.code);
+    return 'Not using the company default:' + (own.length ? ` Own limit ${own.join(', ')}.` : '') + (none.length ? ` No approval needed: ${none.join(', ')}.` : '');
   }
 
   changed(key: string): string {
