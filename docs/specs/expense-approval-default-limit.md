@@ -135,3 +135,30 @@ Checked against `docs/specs/expense-approvals.md` (AG-064, its review and sign-o
 13. **Fine: reports, period control, inter-branch.** No figures change; limit changes do not touch posted rows or locked periods.
 
 **Verdict:** approved for development, subject to MUST 1-2. Release note: before the first save of a company default, the Super Admin reviews the "Applies to" list and switches any branch that must stay without approval to "No approval needed" (Q1).
+
+## Accountant sign-off (accountant, 2026-12-22, after development)
+Checked `git diff 757009b...HEAD` (up to 532065d). `php artisan test`: 1259 passed, 4 skipped, 0 failed (`--filter=ExpenseApprovals`: 88 passed). `pint --test`: passed.
+
+| # | Finding | Result | Evidence |
+|---|---|---|---|
+| 1 | MUST: Super Admin sees affected and not-covered branches before saving; confirm dialog | DONE | `ExpenseApprovals::defaultBranches/otherBranches` -> `GET /settings`; S1 "Applies to" and "Not using the company default" lines; `defaultChangeDialog` (old -> new per branch, "loosens" title, not-affected line); Cancel saves nothing; the confirm comes before the 2FA step-up. Tests `test_ac25_branches_not_on_the_default_are_listed`, `settings.component.spec.ts` |
+| 2 | MUST: default change audited per branch | DONE | `SettingsController::update`: `expense_approval_default_branches` [{id, code, status}] of all branches on `default`, inactive included, read with `lockForUpdate` inside the settings transaction, only when the default changes. `test_ac26_the_default_change_records_every_branch_on_it` |
+| 3 | SHOULD: R16 falls back to the request's own limit | DONE | `ExpenseApprovals::belowThreshold` per request, `$current ?? $own`. `test_ac14_...` |
+| 4 | SHOULD: evidence of the limit on expenses that post at once | DONE | `LedgerService::incomeOrExpense` adds `approval_limit` / `approval_limit_source` from the same `rule()` result. `test_ac27_evidence_of_the_limit_an_expense_passed` |
+| 5 | SHOULD: loosening alert to the other Super Admins | DONE | `AccessAlerts::expenseApprovalLoosened` from both PUTs, sent after commit, actor excluded, sent only when `ExpenseApprovals::loosens`. `test_ac28_loosening_alerts_the_other_super_admins` |
+| 6 | SHOULD: S2/S5 wording | DONE | Branch dialog help lines; transaction detail "(company default)" / "(branch limit)" from `threshold_source` |
+| 7 | SHOULD: R6 warning covers own-limit branches too | DONE | `ExpenseApprovals::defaultWarning` marks "(own limit)". `test_ac16_company_default_warning` |
+
+**Controls checked**
+- One effective limit per hold decision: `rule()` calls `effectiveLimit(..., fresh: true)` once, inside the ledger transaction. That one value is used for the hold, the R2b sum, `approval_threshold`, `threshold_source` and `approval_limit`. Tests `test_hold_reads_the_company_default_fresh` and `test_ac13_...`.
+- Existing requests are never released or changed. No code path touches `transactions` on a limit change. Tests `test_ac12_limit_changes_never_touch_a_pending_request` and `threshold change does not touch existing requests`.
+- Branch audit: `branch.updated` records old/new mode, own limit and effective limit, read from the locked row after the settings row is locked (same lock order as Settings). Tests `test_branch_audit_reads_the_company_default_fresh` and `test_ac8`/`test_ac10`. Refused requests write nothing (`test_ac11_...`).
+- Segregation of duties is unchanged. Both PUTs require `super` and others get 403 (`test_ac7`, `test_ac11`). No new permission was added.
+- The migration does not change behaviour. The default starts empty, and branches with a limit move to `own`, inactive branches included. No audit rows are written. Rollback refuses while a default is set. Tests `test_ac1_and_ac22_existing_limits_become_own_and_nothing_changes` and `test_ac22_rollback_refuses_while_a_company_default_is_set`.
+- No ledger, balance, report, period or inter-branch figures change.
+
+**Notes (not blocking):**
+- `settings.updated` rows still carry branch null, so the Audit log branch filter does not show default changes. The spec accepts this as out of scope for this release, and the branch list in the row is enough to rebuild each branch's history.
+- The hold reads the default fresh but without a lock. This is acceptable: a concurrent default change commits atomically, and its audit row records exactly which branches it moved.
+
+**Verdict: SIGNED OFF.** No MUST items are left. Release note (Q1) stands: before the first save of a company default, the Super Admin checks the "Applies to" list and sets any branch that must stay without approval to "No approval needed".
