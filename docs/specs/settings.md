@@ -78,6 +78,9 @@ No new permission key. Settings and the year-end close use the existing `super` 
 | Fiscal year | Fiscal year starts in | select January…December | default April. The current year shows below: "Current fiscal year: FY 2026-27 (1 Apr 2026 – 31 Mar 2027)". Read-only once any year has been closed, with the note "Cannot be changed after a year-end close." |
 | Approvals | — | info line | "Approval thresholds are set here when transfer approval (AG-051) and expense approval (AG-064) are released." |
 
+> Note (2026-12): for expenses, Q3 and this "Approvals" info line are superseded by `docs/specs/expense-approval-default-limit.md` (field "Expenses above this amount need approval (company default)", setting `expense_approval_default_threshold`). The transfer threshold is AG-051.
+
+
 - **Actions:** Save (sends only changed fields; disabled until something changes) and Cancel. Each field shows "Last changed by <name> on <date>" from the audit.
 - **Messages:** success "Settings saved."; errors are the API `message`/field errors in `.alert`.
 - **Logo upload:** client checks before sending (the server is the authority): extension jpg/jpeg/png, at most 1 MB. "Remove logo" asks "Remove the logo? Reports and the header will show the company name only."

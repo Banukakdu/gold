@@ -7,7 +7,7 @@ Today each branch has its own limit (`branches.expense_approval_threshold_cents`
 
 Supersedes: AG-064 section 1 "Out of scope: a company-wide expense threshold" and `docs/specs/settings.md` Q3 / S1 "Approvals" info line, for expenses only. Both specs get a one-line note pointing here in the same pull request.
 
-**Out of scope:** Branch Admins (or anyone but the Super Admin) changing a limit; the transfer approval threshold (AG-051, unchanged, already on Settings); per-category, per-account or per-user limits; amount bands or several approvers; any change to pending requests when a limit changes.
+**Out of scope:** Branch Admins (or anyone but the Super Admin) changing a limit; the transfer approval threshold (AG-051, unchanged, already on Settings); per-category, per-account or per-user limits; amount bands or several approvers; any change to pending requests when a limit changes. The Audit log branch filter returning `settings.updated` rows whose `expense_approval_default_branches` contains that branch (accounting review finding 2, recommended, not blocking) is not built in this release: a default change is found with the Settings filter, and its row lists every branch it moved.
 
 ## 2. Personas and permissions
 No new permission key.
