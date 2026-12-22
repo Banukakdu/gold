@@ -4,11 +4,13 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
+use App\Models\Branch;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\YearEndClose;
 use App\Notifications\TwoFactorAlertNotification;
 use App\Services\AccessAlerts;
+use App\Services\ExpenseApprovals;
 use App\Services\TransferApprovals;
 use App\Services\TwoFactor;
 use App\Support\Currencies;
@@ -42,7 +44,12 @@ class SettingsController extends Controller
         'transfer_approval_threshold' => 'transfer_approval_threshold',
         // AG-005 S6 / R8 (stored as 0 / 1). Changing it needs the step-up (accounting review 5).
         'two_factor_required_for_admins' => 'two_factor_required_for_admins',
+        // Default-limit spec S1 / R1: decimal string in the API, integer cents in the row, null = no company default.
+        'expense_approval_default_threshold' => 'expense_approval_default_threshold',
     ];
+
+    /** Settings stored as integer cents text (decimal strings in the API). */
+    public const MONEY = ['transfer_approval_threshold', 'expense_approval_default_threshold'];
 
     /** AG-005: request keys that are not settings (the step-up of two_factor_required_for_admins). */
     public const STEP_UP_KEYS = ['password', 'code'];
@@ -118,7 +125,7 @@ class SettingsController extends Controller
             'fiscal_year_start_month' => 'sometimes|required|integer|between:1,12',
             'transfer_receipt_required' => 'sometimes|required|boolean',
             'two_factor_required_for_admins' => 'sometimes|required|boolean',
-            'transfer_approval_threshold' => ['sometimes', 'nullable', function (string $a, mixed $v, \Closure $fail) {
+            'transfer_approval_threshold' => ['sometimes', 'nullable', $money = function (string $a, mixed $v, \Closure $fail) {
                 if (is_string($v) && trim($v) === '') {
                     return; // empty = never
                 }
@@ -126,6 +133,7 @@ class SettingsController extends Controller
                     $fail(self::THRESHOLD);
                 }
             }],
+            'expense_approval_default_threshold' => ['sometimes', 'nullable', $money],
             // Review N3: an array or text is a 422, never a string cast of an array.
             'currency_decimals' => 'sometimes|required|integer',
         ], [
@@ -154,14 +162,17 @@ class SettingsController extends Controller
             $this->stepUpForTwoFactorSetting($request, $d['two_factor_required_for_admins']);
         }
 
-        if (array_key_exists('transfer_approval_threshold', $d)) {
-            // Exact through integer cents ("100000" and "100000.00" are the same value).
-            $v = trim((string) $d['transfer_approval_threshold']);
-            $d['transfer_approval_threshold'] = $v === '' ? null : Money::fromCents(Money::toCents($v));
+        foreach (self::MONEY as $key) {
+            if (array_key_exists($key, $d)) {
+                // Exact through integer cents ("100000" and "100000.00" are the same value).
+                $v = trim((string) $d[$key]);
+                $d[$key] = $v === '' ? null : Money::fromCents(Money::toCents($v));
+            }
         }
 
         $twoFactorChanged = null;
-        DB::transaction(function () use ($d, &$twoFactorChanged) {
+        $loosened = null;
+        DB::transaction(function () use ($d, &$twoFactorChanged, &$loosened) {
             // Review N4: the rows FOR UPDATE before the old values are read, so two saves cannot both audit the same
             // old value. Ordered by key, one lock order.
             Setting::whereIn('key', array_values(self::EDITABLE))->orderBy('key')->lockForUpdate()->get();
@@ -178,10 +189,25 @@ class SettingsController extends Controller
             }
             foreach ($changed as $k => $v) {
                 Setting::put(self::EDITABLE[$k], match (true) {
-                    $k !== 'transfer_approval_threshold' => (string) $v,
+                    ! in_array($k, self::MONEY, true) => (string) $v,
                     $v === null => null,
                     default => (string) Money::toCents($v),
                 });
+            }
+            $audit = $changed;
+            if (array_key_exists('expense_approval_default_threshold', $changed)) {
+                // Accounting review MUST 2: every branch (inactive too) on mode `default` at this moment, read inside
+                // this transaction, so each branch's effective limit on any date can be rebuilt from the Audit log.
+                $branches = Branch::where('expense_approval_mode', Branch::APPROVAL_DEFAULT)->orderBy('code')->lockForUpdate()
+                    ->get(['id', 'code', 'status']);
+                $audit['expense_approval_default_branches'] = $branches
+                    ->map(fn (Branch $b) => ['id' => $b->id, 'code' => $b->code, 'status' => $b->status])->all();
+                // Accounting review SHOULD 5: clearing or raising the default loosens every branch that uses it.
+                $before = $current['expense_approval_default_threshold'] === null ? null : Money::toCents($current['expense_approval_default_threshold']);
+                $after = $changed['expense_approval_default_threshold'] === null ? null : Money::toCents($changed['expense_approval_default_threshold']);
+                if (ExpenseApprovals::loosens($before, $after)) {
+                    $loosened = $branches->where('status', 'active')->map(fn (Branch $b) => ['code' => $b->code, 'old' => $before, 'new' => $after])->values()->all();
+                }
             }
             // R2: accounts.currency follows the setting (amounts are never converted).
             if (isset($changed['currency_code'])) {
@@ -190,7 +216,7 @@ class SettingsController extends Controller
             // AG-005 S6: the 2FA switch is audited as a boolean (false -> true).
             $bools = fn (array $v) => array_key_exists('two_factor_required_for_admins', $v)
                 ? ['two_factor_required_for_admins' => (bool) $v['two_factor_required_for_admins']] + $v : $v;
-            AuditLog::record('settings.updated', null, $bools(array_intersect_key($current, $changed)), $bools($changed));
+            AuditLog::record('settings.updated', null, $bools(array_intersect_key($current, $changed)), $bools($audit));
             $twoFactorChanged = array_key_exists('two_factor_required_for_admins', $changed) ? (bool) $changed['two_factor_required_for_admins'] : null;
         });
         $this->settings->flush();
@@ -198,6 +224,9 @@ class SettingsController extends Controller
             // R12 / accounting review 5: on or off, the other Super Admins are told.
             $actor = $request->user();
             AccessAlerts::twoFactor(new TwoFactorAlertNotification('setting', '', TwoFactor::who($actor), ['enabled' => $twoFactorChanged]), $actor->id);
+        }
+        if ($loosened) {
+            AccessAlerts::expenseApprovalLoosened($request->user(), $loosened, 'default');
         }
 
         return $this->fullBody();
@@ -277,6 +306,7 @@ class SettingsController extends Controller
             'transfer_receipt_required' => $this->settings->transferReceiptRequired() ? 1 : 0,
             'transfer_approval_threshold' => ($c = $this->settings->transferApprovalThresholdCents()) === null ? null : Money::fromCents($c),
             'two_factor_required_for_admins' => $this->settings->twoFactorRequiredForAdmins() ? 1 : 0,
+            'expense_approval_default_threshold' => ($c = $this->settings->expenseApprovalDefaultThresholdCents()) === null ? null : Money::fromCents($c),
         ];
     }
 
@@ -328,6 +358,12 @@ class SettingsController extends Controller
             $out['transfer_approval_threshold'] !== null && ! app(TransferApprovals::class)->mainHasApprover() => self::NO_APPROVER,
             default => null,
         };
+
+        // Default-limit spec S1 / R6 / accounting review MUST 1 and SHOULD 7.
+        $approvals = app(ExpenseApprovals::class);
+        $out['expense_approval_default_branches'] = $approvals->defaultBranches();
+        $out['expense_approval_other_branches'] = $approvals->otherBranches();
+        $out['expense_approval_default_warning'] = $approvals->defaultWarning();
 
         // "Last changed by <name> on <date>" per field, from the audit (newest first).
         $last = [];

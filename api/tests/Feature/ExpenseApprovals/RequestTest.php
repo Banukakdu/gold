@@ -34,7 +34,7 @@ class RequestTest extends ExpenseApprovalTestCase
         $this->assertCount(1, $a);
         $this->assertSame(self::sorted([
             'ref_no' => $t->ref_no, 'amount' => '75000.00', 'requested_date' => '2026-11-18', 'requested_on' => '2026-11-20',
-            'account_id' => $this->kdyCash->id, 'category_id' => $this->electricity->id, 'threshold' => '50000.00', 'hold_reason' => 'threshold',
+            'account_id' => $this->kdyCash->id, 'category_id' => $this->electricity->id, 'threshold' => '50000.00', 'threshold_source' => 'branch', 'hold_reason' => 'threshold',
             'same_day_total' => '0.00', 'super_admin_only' => false, 'other_pending_from_account' => '0.00', 'files_count' => 0, 'status' => 'pending',
         ]), self::sorted($a[0]->new_values));
         $this->assertCount(0, $this->audits($t, 'transaction.expense'));
@@ -122,7 +122,7 @@ class RequestTest extends ExpenseApprovalTestCase
     public function test_ac27_super_admin_sets_the_limit_in_cents(): void
     {
         $before = AuditLog::where('event', 'branch.updated')->count();
-        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => '60000.50'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", self::limitBody('60000.50'))->assertOk()
             ->assertJsonPath('expense_approval_threshold', '60000.50')->assertJsonMissingPath('expense_approval_threshold_cents');
         $this->assertSame(6000050, (int) DB::table('branches')->where('id', $this->kdy->id)->value('expense_approval_threshold_cents'));
         $kdy = collect($this->sa()->getJson('/api/v1/branches')->assertOk()->json())->firstWhere('code', 'KDY');
@@ -130,16 +130,18 @@ class RequestTest extends ExpenseApprovalTestCase
         $this->assertNull(collect($this->sa()->getJson('/api/v1/branches')->json())->firstWhere('code', 'GAL')['expense_approval_threshold']);
         $a = AuditLog::where('event', 'branch.updated')->orderByDesc('id')->first();
         $this->assertSame($before + 1, AuditLog::where('event', 'branch.updated')->count());
-        $this->assertSame(['expense_approval_threshold' => '50000.00'], $a->old_values);
-        $this->assertSame(['expense_approval_threshold' => '60000.50'], $a->new_values);
+        $this->assertSame(['expense_approval_mode' => 'own', 'expense_approval_own_threshold' => '50000.00', 'expense_approval_threshold' => '50000.00'],
+            self::sorted($a->old_values));
+        $this->assertSame(['expense_approval_mode' => 'own', 'expense_approval_own_threshold' => '60000.50', 'expense_approval_threshold' => '60000.50'],
+            self::sorted($a->new_values));
 
-        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => ''])->assertOk()->assertJsonPath('expense_approval_threshold', null);
+        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", self::limitBody(null))->assertOk()->assertJsonPath('expense_approval_threshold', null);
         $this->assertNull(DB::table('branches')->where('id', $this->kdy->id)->value('expense_approval_threshold_cents'));
         foreach (['-1', '1.234', 'abc', '12345678901234'] as $bad) {
-            $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => $bad])->assertStatus(422)
-                ->assertJsonValidationErrors('expense_approval_threshold');
+            $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", self::limitBody($bad))->assertStatus(422)
+                ->assertJsonValidationErrors('expense_approval_own_threshold');
         }
-        $this->as($this->kdyBa, $this->kdy)->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => '1.00'])->assertForbidden();
+        $this->as($this->kdyBa, $this->kdy)->putJson("/api/v1/branches/{$this->kdy->id}", self::limitBody('1.00'))->assertForbidden();
         $this->assertNull(DB::table('branches')->where('id', $this->kdy->id)->value('expense_approval_threshold_cents'));
 
         // Branch users see the limit read-only.
@@ -149,22 +151,22 @@ class RequestTest extends ExpenseApprovalTestCase
 
     public function test_ac28_warning_when_only_the_super_admin_can_approve(): void
     {
-        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => '50000.00'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", self::limitBody('50000.00'))->assertOk()
             ->assertJsonPath('expense_approval_warning', null);
-        $this->sa()->putJson("/api/v1/branches/{$this->gal->id}", ['expense_approval_threshold' => '10000.00'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$this->gal->id}", self::limitBody('10000.00'))->assertOk()
             ->assertJsonPath('expense_approval_warning', null); // the GAL Branch Admin
 
         $fresh = $this->makeBranch('NEG');
-        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", ['expense_approval_threshold' => '50000.00'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", self::limitBody('50000.00'))->assertOk()
             ->assertJsonPath('expense_approval_warning', "Only the Super Admin can approve NEG's expenses above the limit.");
         // An inactive admin does not count; an active one does. An empty limit never warns.
         $inactive = $this->userIn($fresh, 'Branch Admin');
         $inactive->update(['status' => 'inactive']);
-        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", ['expense_approval_threshold' => '50000.00'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", self::limitBody('50000.00'))->assertOk()
             ->assertJsonPath('expense_approval_warning', "Only the Super Admin can approve NEG's expenses above the limit.");
-        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", ['expense_approval_threshold' => null])->assertOk()->assertJsonPath('expense_approval_warning', null);
+        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", self::limitBody(null))->assertOk()->assertJsonPath('expense_approval_warning', null);
         $this->userIn($fresh, 'Branch Admin');
-        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", ['expense_approval_threshold' => '50000.00'])->assertOk()
+        $this->sa()->putJson("/api/v1/branches/{$fresh->id}", self::limitBody('50000.00'))->assertOk()
             ->assertJsonPath('expense_approval_warning', null);
     }
 

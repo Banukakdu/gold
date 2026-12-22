@@ -128,6 +128,11 @@ class TransactionController extends Controller
             $transaction->setAttribute('changed_after_approval', AuditLog::where('auditable_type', Transaction::class)
                 ->where('auditable_id', $transaction->id)->whereIn('event', ['transaction.updated', 'transaction.reclassified'])
                 ->where('new_values->after_approval', true)->exists());
+            // Default-limit spec accounting review SHOULD 6: S5 "Limit at request" shows where the limit came from
+            // (company_default | branch; null for requests made before the company default existed).
+            $requested = AuditLog::where('event', 'expense.approval_requested')->where('auditable_type', Transaction::class)
+                ->where('auditable_id', $transaction->id)->orderBy('id')->first(['new_values']);
+            $transaction->setAttribute('approval_threshold_source', $requested?->new_values['threshold_source'] ?? null);
         }
         if ($transaction->approval_status === TransferApprovals::PENDING) {
             // AG-033 SHOULD 10: the approve dialog warns when today's posting (R6) is a late entry on a bank account.

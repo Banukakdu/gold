@@ -33,7 +33,7 @@ class ApprovalLateEntryTest extends BankReconciliationTestCase
 
     private function expenseRequest(): Transaction
     {
-        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_threshold' => '50000.00'])->assertOk();
+        $this->sa()->putJson("/api/v1/branches/{$this->kdy->id}", ['expense_approval_mode' => 'own', 'expense_approval_own_threshold' => '50000.00'])->assertOk();
         $id = $this->as($this->csh, $this->kdy)->postJson('/api/v1/expenses', ['account_id' => $this->kdyBank->id,
             'category_id' => $this->category('expense')->id, 'txn_date' => '2026-11-18', 'amount' => '75000.00', 'payee_payer' => 'Supplier',
             'payment_method' => 'cheque', 'reference' => '001240'])->assertCreated()->assertJsonPath('approval_status', 'pending')->json('id');

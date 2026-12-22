@@ -51,7 +51,14 @@ abstract class ExpenseApprovalTestCase extends DoubleEntryTestCase
 
     protected function limit(Branch $b, ?string $value): TestResponse
     {
-        return $this->sa()->putJson("/api/v1/branches/{$b->id}", ['expense_approval_threshold' => $value])->assertOk();
+        return $this->sa()->putJson("/api/v1/branches/{$b->id}", self::limitBody($value))->assertOk();
+    }
+
+    /** Default-limit spec: a set limit is the branch's own limit, an empty one "No approval needed". */
+    protected static function limitBody(?string $value): array
+    {
+        return $value === null || $value === '' ? ['expense_approval_mode' => 'none']
+            : ['expense_approval_mode' => 'own', 'expense_approval_own_threshold' => $value];
     }
 
     /** An expense on $acc (default KDY Cash) by $by (default the KDY Cashier) in the account's branch. */

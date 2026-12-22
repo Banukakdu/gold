@@ -129,6 +129,36 @@ final class Settings
         return $v !== null && $v !== '' && ! ctype_digit($v);
     }
 
+    /**
+     * Company default expense approval limit (docs/specs/expense-approval-default-limit.md R1 / R6): expenses above this
+     * many cents need approval in branches on mode `default`. Null = no company default (never); 0 = every expense.
+     * Stored as integer cents text; anything else reads as never, with one warning logged per request.
+     */
+    public function expenseApprovalDefaultThresholdCents(): ?int
+    {
+        $v = $this->raw('expense_approval_default_threshold');
+        if ($v !== null && $v !== '' && ! ctype_digit($v)) {
+            if (! $this->expenseDefaultLogged) {
+                Log::warning('Setting expense_approval_default_threshold is not integer cents; branches using the company default hold no expense.', ['value' => $v]);
+                $this->expenseDefaultLogged = true;
+            }
+
+            return null;
+        }
+
+        return $v !== null && $v !== '' ? (int) $v : null;
+    }
+
+    private bool $expenseDefaultLogged = false;
+
+    /** R6: the stored company default is set but not integer cents (it reads as never). */
+    public function expenseApprovalDefaultInvalid(): bool
+    {
+        $v = $this->raw('expense_approval_default_threshold');
+
+        return $v !== null && $v !== '' && ! ctype_digit($v);
+    }
+
     /** The stored logo metadata (R3) or null. A legacy data: URI is not a logo any more (the migration converted it). */
     public function logo(): ?array
     {

@@ -3,11 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
-use App\Models\Branch;
 use App\Models\RecurringTemplate;
+use App\Services\ExpenseApprovals;
 use App\Services\ExpenseTemplates;
 use App\Support\BranchContext;
-use App\Support\Money;
 use Illuminate\Http\Request;
 
 /**
@@ -28,10 +27,10 @@ class ExpenseTemplateController extends Controller
         $withArchived = $request->boolean('archived');
         $templates = RecurringTemplate::where('type', RecurringTemplate::EXPENSE)
             ->when(! $withArchived, fn ($q) => $q->whereNull('archived_at'))->get();
-        $threshold = $ctx->isScoped() ? Branch::whereKey($ctx->branchId)->value('expense_approval_threshold_cents') : null;
 
         return [
-            'threshold' => $threshold === null ? null : Money::fromCents((int) $threshold),
+            // Default-limit spec R2: the active branch's effective limit (null in All mode).
+            'threshold' => app(ExpenseApprovals::class)->effectiveThresholdOf($ctx->isScoped() ? (int) $ctx->branchId : null),
             // S1 "Show archived (N)".
             'archived_count' => RecurringTemplate::where('type', RecurringTemplate::EXPENSE)->whereNotNull('archived_at')->count(),
             'data' => $this->templates->rows($templates, $request->user()),
