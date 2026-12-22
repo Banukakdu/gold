@@ -7,6 +7,7 @@ import { AuthService } from '../../core/auth.service';
 import { StepUpAnswer, StepUpDialogComponent } from '../account/step-up-dialog.component';
 import { errorText } from '../../core/api.interceptor';
 import { fileSize } from '../../core/attachments';
+import { MoneyPipe } from '../../core/money.pipe';
 import { MONTH_NAMES, PublicSettings, SettingsService, formatYmd } from '../../core/settings.service';
 
 interface Person { id: number; name: string }
@@ -52,17 +53,18 @@ export function limitCents(v: string | null | undefined): number | null {
   return Number(i) * 100 + Number((d + '00').slice(0, 2));
 }
 
-/** A limit for display: "30,000.00", or "never" when empty. */
+const money = new MoneyPipe();
+
+/** A limit for display: "30,000.00" (the app's MoneyPipe), or "never" when empty. */
 export function limitText(v: string | null | undefined): string {
-  const c = limitCents(v);
-  if (c === null) return 'never';
-  return (c / 100).toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return limitCents(v) === null ? 'never' : money.transform(String(v).trim());
 }
 
 /** R10 confirm dialog content for a change of the company default from `before` to `after`. */
 export function defaultChangeDialog(before: string | null, after: string | null, uses: BranchRef[], others: OtherBranch[]) {
   const b = limitCents(before), a = limitCents(after);
-  const loosens = b !== null && (a === null || a > b);
+  // QA B: with no branch on the default nothing is loosened, so the neutral title is used.
+  const loosens = uses.length > 0 && b !== null && (a === null || a > b);
   return {
     title: loosens ? `This loosens expense approval in ${uses.length} ${uses.length === 1 ? 'branch' : 'branches'}` : 'Change the company expense approval limit?',
     lines: uses.map(u => `${u.code}: ${limitText(before)} -> ${limitText(after)}`),

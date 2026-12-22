@@ -201,7 +201,7 @@ class DefaultLimitTest extends ExpenseApprovalTestCase
         $this->sa()->putJson($url, ['expense_approval_threshold' => '100'])->assertStatus(422)
             ->assertJsonPath('errors.expense_approval_threshold.0', 'Send expense_approval_mode and expense_approval_own_threshold instead.');
         $this->sa()->putJson($url, ['expense_approval_mode' => 'own', 'expense_approval_own_threshold' => '1.234'])->assertStatus(422)
-            ->assertJsonPath('errors.expense_approval_own_threshold.0', 'Enter an amount of 0 or more with up to 2 decimals, or leave it empty.');
+            ->assertJsonPath('errors.expense_approval_own_threshold.0', 'Enter an amount of 0 or more with up to 2 decimals.');
         $this->as($this->kdyBa, $this->kdy)->putJson($url, ['expense_approval_mode' => 'none'])->assertForbidden();
         $this->assertSame($before, [DB::table('branches')->orderBy('id')->get()->map(fn ($r) => (array) $r)->all(), AuditLog::count()]);
     }
@@ -429,5 +429,34 @@ class DefaultLimitTest extends ExpenseApprovalTestCase
         $this->assertSame(4, $this->alerts($s2));
         $this->assertSame(0, DB::table('notifications')->where('type', InAppNotification::EXPENSE_APPROVAL_LOOSENED)
             ->whereNotIn('notifiable_id', [$s2->id])->count());
+    }
+
+    /** Reviewer SHOULD-FIX 1: the branch audit uses the company default in the database, not the request's cached copy. */
+    public function test_branch_audit_reads_the_company_default_fresh(): void
+    {
+        $this->setDefault('30000.00')->assertOk();
+        $this->assertSame(3000000, app(Settings::class)->expenseApprovalDefaultThresholdCents()); // memo loaded
+        // A parallel default change the memo does not see (no Setting::saved flush).
+        DB::table('settings')->where('key', 'expense_approval_default_threshold')->update(['value' => '4000000']);
+
+        $this->mode($this->gal, 'none')->assertOk();
+        $this->assertSame('40000.00', $this->lastAudit('branch.updated')->old_values['expense_approval_threshold']);
+
+        DB::table('settings')->where('key', 'expense_approval_default_threshold')->update(['value' => '2000000']);
+        $this->mode($this->kdy, 'default')->assertOk()->assertJsonPath('expense_approval_threshold', '20000.00');
+        $this->assertSame('20000.00', $this->lastAudit('branch.updated')->new_values['expense_approval_threshold']);
+    }
+
+    /** Reviewer SHOULD-FIX 2: the hold decision reads the company default fresh, with the same parsing. */
+    public function test_hold_reads_the_company_default_fresh(): void
+    {
+        $this->setDefault('30000.00')->assertOk();
+        $this->assertSame(3000000, app(Settings::class)->expenseApprovalDefaultThresholdCents()); // memo loaded
+        DB::table('settings')->where('key', 'expense_approval_default_threshold')->update(['value' => '1000000']);
+        $this->gal('20000.00')->assertCreated()->assertJsonPath('status', 'pending')->assertJsonPath('approval_threshold', '10000.00');
+
+        // Not integer cents = never, as for the cached reader.
+        DB::table('settings')->where('key', 'expense_approval_default_threshold')->update(['value' => 'abc']);
+        $this->gal('900000.00')->assertCreated()->assertJsonPath('status', 'posted');
     }
 }

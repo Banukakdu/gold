@@ -10,6 +10,7 @@ use App\Services\AccessAlerts;
 use App\Services\ExpenseApprovals;
 use App\Services\LedgerService;
 use App\Support\Money;
+use App\Support\Settings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -105,12 +106,21 @@ class BranchController extends Controller
         $loosened = null;
 
         DB::transaction(function () use ($branch, $data, $mode, $ownRaw, $approvals, &$loosened) {
+            if ($mode !== null) {
+                // Reviewer SHOULD-FIX 1: the company default row is locked first (the order SettingsController uses:
+                // settings, then branches), so a parallel default change waits and the audit's before/after limits
+                // are the ones in force. The memo is flushed so nothing later in this request reads a stale default.
+                app(Settings::class)->freshExpenseApprovalDefaultThresholdCents(lock: true);
+                app(Settings::class)->flush();
+            }
+            // Old values from the row as it is now, locked, not from the copy loaded before the transaction.
+            $branch = Branch::query()->whereKey($branch->getKey())->lockForUpdate()->firstOrFail();
             $fields = Arr::except($data, ['expense_approval_mode', 'expense_approval_own_threshold']);
             $old = $branch->only(array_keys($fields));
             $new = $fields;
             if ($mode !== null) {
                 $cents = $mode === Branch::APPROVAL_OWN ? Money::toCents($ownRaw) : null;
-                $before = $approvals->effectiveLimit($branch)['cents'];
+                $before = $approvals->effectiveLimit($branch, fresh: true)['cents'];
                 $old += [
                     'expense_approval_mode' => $branch->expenseApprovalMode(),
                     'expense_approval_own_threshold' => self::decimal($branch->expenseApprovalOwnThresholdCents()),
@@ -118,7 +128,7 @@ class BranchController extends Controller
                 ];
                 // The cents column holds the own limit only: not null if and only if mode = own (section 5).
                 $branch->forceFill(['expense_approval_mode' => $mode, 'expense_approval_threshold_cents' => $cents]);
-                $after = $approvals->effectiveLimit($branch)['cents'];
+                $after = $approvals->effectiveLimit($branch, fresh: true)['cents'];
                 $new += [
                     'expense_approval_mode' => $mode,
                     'expense_approval_own_threshold' => self::decimal($cents),
@@ -148,7 +158,8 @@ class BranchController extends Controller
     {
         $limit = $approvals->effectiveLimit($b);
         $mode = $b->expenseApprovalMode();
-        // The approval keys always come last in the row, in this order (the column's place depends on the schema).
+        // The approval keys always come last in the row, in this order (the column's place depends on the schema;
+        // BackfillTest ac27 compares rows from a migrated and a fresh schema, so it relies on this).
         $b->offsetUnset('expense_approval_mode');
         $b->setAttribute('expense_approval_mode', $mode);
         $b->setAttribute('expense_approval_own_threshold', self::decimal($b->expenseApprovalOwnThresholdCents()));
@@ -163,7 +174,8 @@ class BranchController extends Controller
         return $cents === null ? null : Money::fromCents($cents);
     }
 
-    public const THRESHOLD_INVALID = 'Enter an amount of 0 or more with up to 2 decimals, or leave it empty.';
+    /** QA A: the own limit cannot be left empty, so its format error has no "or leave it empty". */
+    public const THRESHOLD_INVALID = 'Enter an amount of 0 or more with up to 2 decimals.';
 
     public const MODE_INVALID = 'Choose Use company default, Own limit or No approval needed.';
 

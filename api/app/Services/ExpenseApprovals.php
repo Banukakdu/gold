@@ -88,7 +88,8 @@ class ExpenseApprovals extends ApprovalRequests
      */
     public function rule(?User $user, Account $acc, int $categoryId, string $date, int $cents): array
     {
-        $limit = $this->effectiveLimit(Branch::whereKey($acc->branch_id)->first(['id', 'expense_approval_mode', 'expense_approval_threshold_cents']));
+        // The company default is read fresh inside the caller's transaction, not from the per-request Settings memo.
+        $limit = $this->effectiveLimit(Branch::whereKey($acc->branch_id)->first(['id', 'expense_approval_mode', 'expense_approval_threshold_cents']), fresh: true);
         $threshold = $limit['cents'];
         $out = ['decision' => null, 'reason' => null, 'threshold' => $threshold, 'source' => $limit['source'], 'same_day' => 0];
         if ($threshold === null || $user === null) {
@@ -117,10 +118,11 @@ class ExpenseApprovals extends ApprovalRequests
     /**
      * R1: mode `own` -> the branch's own amount; `none` -> null (never); `default` -> the company default (null when
      * empty or not valid). Null = never held; 0 = every expense. The only reader of the cents column besides the save.
+     * $fresh reads the company default from the database instead of the per-request Settings memo (same parsing).
      *
      * @return array{cents: ?int, source: string}
      */
-    public function effectiveLimit(?Branch $branch): array
+    public function effectiveLimit(?Branch $branch, bool $fresh = false): array
     {
         if ($branch === null) {
             return ['cents' => null, 'source' => self::SOURCE_BRANCH];
@@ -129,7 +131,9 @@ class ExpenseApprovals extends ApprovalRequests
         return match ($branch->expenseApprovalMode()) {
             Branch::APPROVAL_OWN => ['cents' => $branch->expenseApprovalOwnThresholdCents(), 'source' => self::SOURCE_BRANCH],
             Branch::APPROVAL_NONE => ['cents' => null, 'source' => self::SOURCE_BRANCH],
-            default => ['cents' => app(Settings::class)->expenseApprovalDefaultThresholdCents(), 'source' => self::SOURCE_DEFAULT],
+            default => ['cents' => $fresh
+                ? app(Settings::class)->freshExpenseApprovalDefaultThresholdCents()
+                : app(Settings::class)->expenseApprovalDefaultThresholdCents(), 'source' => self::SOURCE_DEFAULT],
         };
     }
 
@@ -594,7 +598,10 @@ class ExpenseApprovals extends ApprovalRequests
      * R16 (detective): per request of the page, posted expenses of its branch and category dated in the last 7 days at
      * or below the branch's current effective limit (default-limit spec R2), not themselves approved requests. When the
      * current effective limit is null (the branch was set to `none` or the default cleared), the request's own
-     * approval_threshold is used (default-limit accounting review SHOULD 3). Keyed by request id. One grouped query.
+     * approval_threshold is used (default-limit accounting review SHOULD 3). Keyed by request id. One grouped query over
+     * the page's branches and categories (all their combinations, at or below the highest limit); each request's own
+     * (branch, category) pair and limit are then picked out in PHP. Narrowing the query to the exact (branch_id,
+     * category_id) pairs would be an optional optimisation, not needed for correctness.
      */
     private function belowThreshold(Collection $rows, string $today): array
     {

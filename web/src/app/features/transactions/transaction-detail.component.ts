@@ -128,7 +128,7 @@ const VIEWABLE = ['image/jpeg', 'image/png', 'application/pdf'];
               @if (t.changed_after_approval) { <a class="tag" data-s="pending" [routerLink]="['/audit-log']" [queryParams]="{ approval: 'after_approval', ref_no: t.ref_no }">Changed after approval</a> }</dd>
             <dt>Requested on / by</dt><dd>{{ t.requested_on | appDate }} · {{ t.creator?.name }}</dd>
             <dt>Requested for</dt><dd>{{ t.requested_date | appDate }}</dd>
-            <dt>{{ t.type === 'expense' ? 'Limit at request' : 'Threshold at request' }}</dt><dd>{{ t.approval_threshold | money }}@if (t.type === 'expense' && t.approval_threshold_source) { {{ t.approval_threshold_source === 'company_default' ? ' (company default)' : ' (branch limit)' }} }</dd>
+            <dt>{{ t.type === 'expense' ? 'Limit at request' : 'Threshold at request' }}</dt><dd>{{ t.approval_threshold | money }}@if (t.type === 'expense' && t.approval_threshold_source) {<span>{{ t.approval_threshold_source === 'company_default' ? ' (company default)' : ' (branch limit)' }}</span>}</dd>
             @if (t.approval_status === 'pending' && t.expires_on) { <dt>Expires on</dt><dd>{{ t.expires_on | appDate }}</dd> }
             @if (t.decided_at) { <dt>Decided by / at</dt><dd>{{ t.decided_by?.name ?? 'System (expired)' }} · {{ settings.dateTime(t.decided_at) }}</dd> }
             @if (t.approval_status === 'approved') { <dt>Posting date</dt><dd>{{ t.txn_date | appDate }}</dd> }

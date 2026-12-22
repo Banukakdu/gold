@@ -5,7 +5,7 @@ import { provideRouter } from '@angular/router';
 import { Component } from '@angular/core';
 import { AuthService } from '../../core/auth.service';
 import { me } from '../../core/notifications.service.spec';
-import { OtherBranch, SettingsComponent, defaultChangeDialog, limitCents } from './settings.component';
+import { OtherBranch, SettingsComponent, defaultChangeDialog, limitText, limitCents } from './settings.component';
 
 @Component({ standalone: true, template: '' })
 class BlankComponent {}
@@ -131,5 +131,9 @@ describe('Default expense approval limit: Settings (S1)', () => {
     expect(defaultChangeDialog('30000.00', '50000', [{ id: 1, code: 'MAIN', name: 'Main' }], []).title).toBe('This loosens expense approval in 1 branch');
     expect(defaultChangeDialog('30000.00', '20000', [{ id: 1, code: 'MAIN', name: 'Main' }], []).title).toBe('Change the company expense approval limit?');
     expect(defaultChangeDialog(null, '20000', [], []).note).toBe('Pending requests are not changed.');
+    // QA B: no branch on the default -> never "loosens ... in 0 branches".
+    expect(defaultChangeDialog('30000.00', null, [], []).title).toBe('Change the company expense approval limit?');
+    expect(limitText('30000')).toBe('30,000.00');
+    expect(limitText('')).toBe('never');
   });
 });

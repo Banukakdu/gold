@@ -136,7 +136,28 @@ final class Settings
      */
     public function expenseApprovalDefaultThresholdCents(): ?int
     {
-        $v = $this->raw('expense_approval_default_threshold');
+        return $this->parseExpenseApprovalDefault($this->raw('expense_approval_default_threshold'));
+    }
+
+    /**
+     * The company default read from the database now, not from the per-request memo, with the same parsing (anything
+     * but integer cents = never). For decisions taken inside a transaction (reviewer SHOULD-FIX 1 / 2): the hold in
+     * ExpenseApprovals::rule() and the before/after limits of a branch change. $lock takes a row lock (FOR UPDATE) so a
+     * parallel default change waits for this transaction.
+     */
+    public function freshExpenseApprovalDefaultThresholdCents(bool $lock = false): ?int
+    {
+        $q = Setting::query()->whereKey('expense_approval_default_threshold');
+        if ($lock) {
+            $q->lockForUpdate();
+        }
+        $v = $q->value('value');
+
+        return $this->parseExpenseApprovalDefault($v === null ? null : (string) $v);
+    }
+
+    private function parseExpenseApprovalDefault(?string $v): ?int
+    {
         if ($v !== null && $v !== '' && ! ctype_digit($v)) {
             if (! $this->expenseDefaultLogged) {
                 Log::warning('Setting expense_approval_default_threshold is not integer cents; branches using the company default hold no expense.', ['value' => $v]);

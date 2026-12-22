@@ -159,7 +159,7 @@ export class BranchListComponent implements OnInit {
     const v = String(this.limit ?? '').trim();
     if (this.mode === 'own' && v === '') { this.limitError.set("Enter the branch's own limit."); return; }
     if (this.mode === 'own' && !LIMIT.test(v)) {
-      this.limitError.set('Enter an amount of 0 or more with up to 2 decimals, or leave it empty.');
+      this.limitError.set('Enter an amount of 0 or more with up to 2 decimals.');
       return;
     }
     const body: Record<string, string> = { expense_approval_mode: this.mode };

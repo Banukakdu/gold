@@ -80,7 +80,6 @@ No new permission key. Settings and the year-end close use the existing `super` 
 
 > Note (2026-12): for expenses, Q3 and this "Approvals" info line are superseded by `docs/specs/expense-approval-default-limit.md` (field "Expenses above this amount need approval (company default)", setting `expense_approval_default_threshold`). The transfer threshold is AG-051.
 
-
 - **Actions:** Save (sends only changed fields; disabled until something changes) and Cancel. Each field shows "Last changed by <name> on <date>" from the audit.
 - **Messages:** success "Settings saved."; errors are the API `message`/field errors in `.alert`.
 - **Logo upload:** client checks before sending (the server is the authority): extension jpg/jpeg/png, at most 1 MB. "Remove logo" asks "Remove the logo? Reports and the header will show the company name only."
