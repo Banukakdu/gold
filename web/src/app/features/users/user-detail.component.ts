@@ -13,7 +13,7 @@ import { CodeInputComponent } from '../account/code-input.component';
   standalone: true,
   imports: [FormsModule, AppDateTimePipe, RouterLink, CodeInputComponent],
   template: `
-    <p><a routerLink="/users">← Users</a></p>
+    <p class="att-back"><a routerLink="/users">Back to users</a></p>
     @if (notFound()) {
       <div class="alert">User not found.</div>
     }

@@ -73,7 +73,7 @@ interface Duplicate { message: string }
           @for (c of subs(); track c.id) { <option [ngValue]="c.id">{{ c.name }}</option> }
         </select>
       </label>
-      <label>Amount <input #amountInput type="number" name="amount" [(ngModel)]="m.amount" (ngModelChange)="amount.set($event)" min="0.01" step="0.01" required /></label>
+      <label>Amount <input #amountInput type="number" name="amount" [(ngModel)]="m.amount" (ngModelChange)="amount.set($event)" min="0.01" step="0.01" placeholder="0.00" required /></label>
       @if (needsApproval()) {
         <!-- AG-064 S2 (display only; the server decides, R2). -->
         <p class="alert info wide ap-hint">Above {{ threshold() | money }}: this expense needs approval before it is posted. Do not pay until it is approved.</p>

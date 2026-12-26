@@ -31,9 +31,9 @@ interface IncomeExpense extends ReportMeta {
       <label>To <input type="date" name="to" [(ngModel)]="f.to" required /></label>
       <ag-fy-presets (pick)="preset($event)" />
       <ag-branch-picker [(selected)]="branches" />
-      <select name="type" [(ngModel)]="f.type">
+      <label>Show <select name="type" [(ngModel)]="f.type">
         <option value="all">All</option><option value="income">Income</option><option value="expense">Expense</option>
-      </select>
+      </select></label>
       <button type="submit">Show</button>
       <ag-export-buttons name="income-expense" [params]="params()" />
     </form>

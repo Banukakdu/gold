@@ -21,9 +21,9 @@ interface Comparison extends ReportMeta { rows: (Figures & { branch: ReportBranc
   template: `
     <h1>Branch Comparison</h1>
     <form class="filters" (ngSubmit)="load()">
-      <select name="ptype" [(ngModel)]="ptype">
+      <label>Period <select name="ptype" [(ngModel)]="ptype">
         <option value="month">Month</option><option value="quarter">Quarter</option><option value="year">Year (calendar)</option><option value="custom">Custom</option>
-      </select>
+      </select></label>
       @switch (ptype) {
         @case ('month') { <input type="month" name="month" [(ngModel)]="p.month" required /> }
         @case ('quarter') {
@@ -52,7 +52,7 @@ interface Comparison extends ReportMeta { rows: (Figures & { branch: ReportBranc
           <thead><tr><th>Branch</th>@for (c of cols; track c[0]) { <th class="num">{{ c[1] }}</th> }</tr></thead>
           <tbody>
             @for (row of r.rows; track row.branch.id) {
-              <tr><td>{{ row.branch.code }} · {{ row.branch.name }} @if (row.branch.status !== 'active') { <span class="tag" data-s="inactive">Inactive</span> }</td>
+              <tr><td class="bc-name">{{ row.branch.code }} · {{ row.branch.name }} @if (row.branch.status !== 'active') { <span class="tag" data-s="inactive">Inactive</span> }</td>
                 @for (c of cols; track c[0]) { <td class="num" [class.neg]="+row[c[0]] < 0">{{ row[c[0]] | money }}</td> }</tr>
             } @empty { <tr><td [attr.colspan]="cols.length + 1" class="muted">No branches to show.</td></tr> }
             <tr class="sub"><td>Total</td>@for (c of cols; track c[0]) { <td class="num">{{ r.total[c[0]] | money }}</td> }</tr>

@@ -167,7 +167,7 @@ interface Chip { key: string; label: string; remove: string[] }
         <tbody>
           @for (t of rows(); track t.id) {
             <tr [class.struck]="t.status === 'void'">
-              <td>{{ t.txn_date | appDate }}</td>
+              <td class="nowrap">{{ t.txn_date | appDate }}</td>
               <td class="mono"><a [routerLink]="['/transactions', t.id]">{{ t.ref_no }}</a></td>
               @if (auth.isAllBranches()) { <td>{{ t.branch?.code }}</td> }
               <td>{{ label(t.type) }} @if (t.direction === 'in') { <span class="tag">In</span> }</td>
