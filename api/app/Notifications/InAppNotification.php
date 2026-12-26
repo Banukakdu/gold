@@ -23,6 +23,9 @@ class InAppNotification extends Notification
 
     public const EXPENSE_APPROVAL_FLAGGED = 'expense.approval_flagged';
 
+    /** Default-limit spec accounting review SHOULD 5: a Super Admin loosened expense approval (other Super Admins only). */
+    public const EXPENSE_APPROVAL_LOOSENED = 'expense.approval_loosened';
+
     public const RECEIPT_REQUESTED = 'transfer.receipt_requested';
 
     public const RECEIPT_DISPUTED = 'transfer.receipt_disputed';

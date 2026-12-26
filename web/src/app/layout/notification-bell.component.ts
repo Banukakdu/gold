@@ -24,6 +24,8 @@ export const KIND_ICON: Record<string, string> = {
   'reconciliation.check_cancelled': '!',
   // AG-033f overdue bank reconciliation reminder.
   'reconciliation.overdue': '!',
+  // Default-limit spec SHOULD 5: another Super Admin loosened expense approval.
+  'expense.approval_loosened': '!',
 };
 
 export function kindIcon(kind: string): string { return KIND_ICON[kind] ?? '•'; }
