@@ -298,15 +298,19 @@ describe('AG-064 expense approvals (web)', () => {
       el = m.el;
       const settle = async () => { m.fixture.detectChanges(); await m.fixture.whenStable(); m.fixture.detectChanges(); };
       m.fixture.detectChanges();
-      const list = [{ id: 2, code: 'KDY', name: 'Kandy', is_main: false, status: 'active', balance: '200000.00', expense_approval_threshold: null }];
+      const list = [{ id: 2, code: 'KDY', name: 'Kandy', is_main: false, status: 'active', balance: '200000.00', expense_approval_threshold: null,
+        expense_approval_mode: 'none', expense_approval_own_threshold: null, expense_approval_source: 'branch' }];
       http.expectOne('/api/v1/branches').flush(list);
+      http.expectOne('/api/v1/settings/public').flush({ expense_approval_default_threshold: null });
       await settle();
       expect(el.textContent).toContain('Expense approval above');
       button(el, 'Edit').click();
       await settle();
       const dlg = el.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(dlg.textContent).toContain('Expenses above this amount need approval');
-      expect(dlg.textContent).toContain('Leave empty for never. 0 means every expense of this branch.');
+      expect(dlg.textContent).toContain('Expense approval');
+      expect(dlg.textContent).toContain('0 means every expense of this branch.');
+      dlg.querySelector<HTMLInputElement>('input[type="radio"][value="own"]')!.click();
+      await settle();
       type(dlg, 'input[name="limit"]', '1.234');
       await settle();
       button(dlg, 'Save').click();
@@ -316,9 +320,11 @@ describe('AG-064 expense approvals (web)', () => {
       await settle();
       button(dlg, 'Save').click();
       const put = http.expectOne(r => r.method === 'PUT' && r.url === '/api/v1/branches/2');
-      expect(put.request.body).toEqual({ expense_approval_threshold: '50000.00' });
+      expect(put.request.body).toEqual({ expense_approval_mode: 'own', expense_approval_own_threshold: '50000.00' });
       put.flush({ id: 2, expense_approval_threshold: '50000.00', expense_approval_warning: "Only the Super Admin can approve KDY's expenses above the limit." });
-      http.expectOne('/api/v1/branches').flush([{ ...list[0], expense_approval_threshold: '50000.00' }]);
+      http.expectOne('/api/v1/branches').flush([{ ...list[0], expense_approval_mode: 'own', expense_approval_own_threshold: '50000.00',
+        expense_approval_threshold: '50000.00' }]);
+      http.expectOne('/api/v1/settings/public').flush({ expense_approval_default_threshold: null });
       await settle();
       expect(el.textContent).toContain('Branch saved.');
       expect(el.querySelector('.warn')!.textContent).toContain("Only the Super Admin can approve KDY's expenses above the limit.");

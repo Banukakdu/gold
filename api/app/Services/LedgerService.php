@@ -328,7 +328,9 @@ class LedgerService
             $this->post($txn, $lines);
 
             // AG-064 R2b compensating control: a Super Admin's expense above a set limit is flagged in the audit.
+            // Default-limit spec R11 (accounting review SHOULD 4): the effective limit it passed, from the same rule() read.
             return $this->finish($txn, (($rule['decision'] ?? null) === ExpenseApprovals::NOT_REQUIRED_SUPER_ADMIN ? ['approval' => $rule['decision']] : [])
+                + (($rule['threshold'] ?? null) !== null ? ['approval_limit' => Money::fromCents($rule['threshold']), 'approval_limit_source' => $rule['source']] : [])
                 + $templateAudit);
         }, self::ATTEMPTS);
     }
@@ -350,7 +352,7 @@ class LedgerService
      * field kept, the ref_no of the requested date's year. The account is locked by the caller, so the pending total read
      * here (R17 warning) is consistent with the balance.
      *
-     * @param  array{decision: ?string, reason: ?string, threshold: ?int, same_day: int}  $rule
+     * @param  array{decision: ?string, reason: ?string, threshold: ?int, source: string, same_day: int}  $rule
      * @param  array  $link  AG-066: ['expense_template_id' => id] when saved from a template
      * @param  array  $templateAudit  AG-066 R11 / R7a: the template keys of the audit row
      */
@@ -377,7 +379,7 @@ class LedgerService
         AuditLog::record('expense.approval_requested', $txn, null, [
             'ref_no' => $txn->ref_no, 'amount' => Money::add($data['amount']), 'requested_date' => $data['txn_date'],
             'requested_on' => BusinessDate::today(), 'account_id' => $acc->id, 'category_id' => $cat->id,
-            'threshold' => Money::fromCents((int) $rule['threshold']), 'hold_reason' => $rule['reason'],
+            'threshold' => Money::fromCents((int) $rule['threshold']), 'threshold_source' => $rule['source'], 'hold_reason' => $rule['reason'],
             'same_day_total' => Money::fromCents($rule['same_day']), 'super_admin_only' => $superAdminOnly,
             'other_pending_from_account' => Money::fromCents($other), 'files_count' => 0, 'status' => 'pending',
         ] + $templateAudit);

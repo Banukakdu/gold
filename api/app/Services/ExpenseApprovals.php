@@ -80,15 +80,18 @@ class ExpenseApprovals extends ApprovalRequests
 
     /**
      * R2 / R2b, called by LedgerService::incomeOrExpense inside its transaction after every check, with the account
-     * locked. decision: HOLD, NOT_REQUIRED_SUPER_ADMIN (a Super Admin above the limit, audit flag) or null.
+     * locked. decision: HOLD, NOT_REQUIRED_SUPER_ADMIN (a Super Admin above the limit, audit flag) or null. threshold /
+     * source: the branch's effective limit (expense-approval-default-limit R1), read once here for the hold decision,
+     * the R2b sum, the stored approval_threshold and the audit keys (R3, R11).
      *
-     * @return array{decision: ?string, reason: ?string, threshold: ?int, same_day: int}
+     * @return array{decision: ?string, reason: ?string, threshold: ?int, source: string, same_day: int}
      */
     public function rule(?User $user, Account $acc, int $categoryId, string $date, int $cents): array
     {
-        $threshold = Branch::whereKey($acc->branch_id)->value('expense_approval_threshold_cents');
-        $threshold = $threshold === null ? null : (int) $threshold;
-        $out = ['decision' => null, 'reason' => null, 'threshold' => $threshold, 'same_day' => 0];
+        // The company default is read fresh inside the caller's transaction, not from the per-request Settings memo.
+        $limit = $this->effectiveLimit(Branch::whereKey($acc->branch_id)->first(['id', 'expense_approval_mode', 'expense_approval_threshold_cents']), fresh: true);
+        $threshold = $limit['cents'];
+        $out = ['decision' => null, 'reason' => null, 'threshold' => $threshold, 'source' => $limit['source'], 'same_day' => 0];
         if ($threshold === null || $user === null) {
             return $out;
         }
@@ -104,6 +107,54 @@ class ExpenseApprovals extends ApprovalRequests
         }
 
         return $out;
+    }
+
+    // ------------------------------------------------------------------ effective limit (default-limit spec R1)
+
+    public const SOURCE_DEFAULT = 'company_default';
+
+    public const SOURCE_BRANCH = 'branch';
+
+    /**
+     * R1: mode `own` -> the branch's own amount; `none` -> null (never); `default` -> the company default (null when
+     * empty or not valid). Null = never held; 0 = every expense. The only reader of the cents column besides the save.
+     * $fresh reads the company default from the database instead of the per-request Settings memo (same parsing).
+     *
+     * @return array{cents: ?int, source: string}
+     */
+    public function effectiveLimit(?Branch $branch, bool $fresh = false): array
+    {
+        if ($branch === null) {
+            return ['cents' => null, 'source' => self::SOURCE_BRANCH];
+        }
+
+        return match ($branch->expenseApprovalMode()) {
+            Branch::APPROVAL_OWN => ['cents' => $branch->expenseApprovalOwnThresholdCents(), 'source' => self::SOURCE_BRANCH],
+            Branch::APPROVAL_NONE => ['cents' => null, 'source' => self::SOURCE_BRANCH],
+            default => ['cents' => $fresh
+                ? app(Settings::class)->freshExpenseApprovalDefaultThresholdCents()
+                : app(Settings::class)->expenseApprovalDefaultThresholdCents(), 'source' => self::SOURCE_DEFAULT],
+        };
+    }
+
+    /** Accounting review SHOULD 5: the effective limit was cleared (null = never) or raised. */
+    public static function loosens(?int $before, ?int $after): bool
+    {
+        return $before !== null && ($after === null || $after > $before);
+    }
+
+    /** The effective limit as a decimal string ("50000.00") or null, for the API. */
+    public function effectiveThreshold(?Branch $branch): ?string
+    {
+        $c = $this->effectiveLimit($branch)['cents'];
+
+        return $c === null ? null : Money::fromCents($c);
+    }
+
+    /** The effective limit of a branch by id (null id = All mode: null). */
+    public function effectiveThresholdOf(?int $branchId): ?string
+    {
+        return $branchId === null ? null : $this->effectiveThreshold(Branch::find($branchId));
     }
 
     /**
@@ -373,6 +424,59 @@ class ExpenseApprovals extends ApprovalRequests
         return "Only the Super Admin can approve {$branch->code}'s expenses above the limit.";
     }
 
+    /** R18 on the effective limit (default-limit spec R2): information only. */
+    public function branchWarning(Branch $branch): ?string
+    {
+        return $this->effectiveLimit($branch)['cents'] !== null && ! $this->branchHasApprover($branch) ? self::noApproverWarning($branch) : null;
+    }
+
+    // ------------------------------------------------------------------ Settings (default-limit spec S1, R6)
+
+    public const DEFAULT_INVALID = 'The stored expense approval default is not valid, so it holds no expense. Enter it again and save.';
+
+    /** Active branches on mode `default`, by code: [{id, code, name}]. */
+    public function defaultBranches(): array
+    {
+        return Branch::where('status', 'active')->where('expense_approval_mode', Branch::APPROVAL_DEFAULT)->orderBy('code')
+            ->get(['id', 'code', 'name'])->map(fn (Branch $b) => ['id' => $b->id, 'code' => $b->code, 'name' => $b->name])->all();
+    }
+
+    /** Accounting review MUST 1: active branches not on `default`, by code: [{id, code, name, mode, own_threshold}]. */
+    public function otherBranches(): array
+    {
+        return Branch::where('status', 'active')->where('expense_approval_mode', '!=', Branch::APPROVAL_DEFAULT)->orderBy('code')
+            ->get(['id', 'code', 'name', 'expense_approval_mode', 'expense_approval_threshold_cents'])
+            ->map(fn (Branch $b) => ['id' => $b->id, 'code' => $b->code, 'name' => $b->name, 'mode' => $b->expenseApprovalMode(),
+                'own_threshold' => ($c = $b->expenseApprovalOwnThresholdCents()) === null ? null : Money::fromCents($c)])->all();
+    }
+
+    /**
+     * R6 (+ accounting review SHOULD 7): every active branch whose effective limit is not null and that has no
+     * non-Super-Admin approver (R18 test), branches on their own limit marked "(own limit)". An invalid stored default
+     * says so instead. Information only.
+     */
+    public function defaultWarning(): ?string
+    {
+        if (app(Settings::class)->expenseApprovalDefaultInvalid()) {
+            return self::DEFAULT_INVALID;
+        }
+        $listed = [];
+        $anyDefault = false;
+        foreach (Branch::where('status', 'active')->orderBy('code')->get() as $b) {
+            if ($this->effectiveLimit($b)['cents'] === null || $this->branchHasApprover($b)) {
+                continue;
+            }
+            $own = $b->expenseApprovalMode() === Branch::APPROVAL_OWN;
+            $anyDefault = $anyDefault || ! $own;
+            $listed[] = $b->code.($own ? ' (own limit)' : '');
+        }
+        if ($listed === []) {
+            return null;
+        }
+
+        return 'Only the Super Admin can approve expenses above the '.($anyDefault ? 'company default' : 'limit').' in '.implode(', ', $listed).'.';
+    }
+
     // ------------------------------------------------------------------ S3 / S4 widget (GET /expense-approvals)
 
     public function widget(User $user): array
@@ -408,10 +512,9 @@ class ExpenseApprovals extends ApprovalRequests
             $mine['data'] = $rows->map(fn (Transaction $t) => $this->row($t, $user, $approver, $data))->all();
         }
 
-        $threshold = $ctx->isScoped() ? Branch::whereKey($ctx->branchId)->value('expense_approval_threshold_cents') : null;
-
         return [
-            'threshold' => $threshold === null ? null : Money::fromCents((int) $threshold),
+            // Default-limit spec R2: the active branch's effective limit (null in All mode).
+            'threshold' => $this->effectiveThresholdOf($ctx->isScoped() ? (int) $ctx->branchId : null),
             // S3: in warn mode the approve dialog says when the account will go below zero (block mode refuses instead).
             'negative_balance' => app(Settings::class)->expenseNegativeBalance(),
             'to_approve' => $toApprove,
@@ -476,7 +579,7 @@ class ExpenseApprovals extends ApprovalRequests
             'amount' => Money::fromCents(Money::toCents($t->amount)),
             'other_pending_from_account' => Money::fromCents(($page['pending'][$acc] ?? 0) - Money::toCents($t->amount)),
             'files_count' => (int) $t->files_count,
-            'below_threshold_7d' => $page['below'][$t->branch_id.':'.$t->category_id] ?? ['count' => 0, 'amount' => '0.00'],
+            'below_threshold_7d' => $page['below'][$t->id] ?? ['count' => 0, 'amount' => '0.00'],
             'requested_by' => $u ? ['id' => $u->id, 'name' => $u->name] : null,
             'requested_by_you' => $mine,
             'requester_inactive' => $u !== null && $u->status !== 'active',
@@ -492,27 +595,58 @@ class ExpenseApprovals extends ApprovalRequests
     }
 
     /**
-     * R16 (detective): per (branch, category) of the page, posted expenses dated in the last 7 days at or below the
-     * branch's current limit, not themselves approved requests. Keyed "branch_id:category_id".
+     * R16 (detective): per request of the page, posted expenses of its branch and category dated in the last 7 days at
+     * or below the branch's current effective limit (default-limit spec R2), not themselves approved requests. When the
+     * current effective limit is null (the branch was set to `none` or the default cleared), the request's own
+     * approval_threshold is used (default-limit accounting review SHOULD 3). Keyed by request id. One grouped query over
+     * the page's branches and categories (all their combinations, at or below the highest limit); each request's own
+     * (branch, category) pair and limit are then picked out in PHP. Narrowing the query to the exact (branch_id,
+     * category_id) pairs would be an optional optimisation, not needed for correctness.
      */
     private function belowThreshold(Collection $rows, string $today): array
     {
-        $pairs = $rows->map(fn ($t) => [(int) $t->branch_id, (int) $t->category_id])->unique(fn ($p) => $p[0].':'.$p[1]);
-        if ($pairs->isEmpty()) {
+        if ($rows->isEmpty()) {
+            return [];
+        }
+        $branchIds = $rows->pluck('branch_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
+        $current = Branch::whereIn('id', $branchIds)->get(['id', 'expense_approval_mode', 'expense_approval_threshold_cents'])
+            ->mapWithKeys(fn (Branch $b) => [(int) $b->id => $this->effectiveLimit($b)['cents']])->all();
+        $limits = [];
+        foreach ($rows as $t) {
+            $own = $t->approval_threshold === null ? null : Money::toCents($t->approval_threshold);
+            $limits[$t->id] = $current[(int) $t->branch_id] ?? $own;
+        }
+        if (array_filter($limits, fn ($v) => $v !== null) === []) {
             return [];
         }
         $since = (new DateTimeImmutable($today))->modify('-'.(self::BELOW_DAYS - 1).' days')->format('Y-m-d');
-        $x = Money::sqlCents('t.amount');
+        $x = Money::sqlCents('amount');
+        $amounts = DB::table('transactions')
+            ->whereIn('branch_id', $branchIds)->whereIn('category_id', $rows->pluck('category_id')->map(fn ($v) => (int) $v)->unique()->values()->all())
+            ->where('type', Transaction::EXPENSE)->where('status', 'posted')->whereNull('approval_status')
+            ->whereDate('txn_date', '>=', $since)->whereDate('txn_date', '<=', $today)
+            ->whereRaw("$x <= ?", [max(array_filter($limits, fn ($v) => $v !== null))])
+            // Group by the alias: MySQL's only_full_group_by cannot match a separately bound expression.
+            ->selectRaw("branch_id, category_id, $x as cents, COUNT(*) as n")->groupBy('branch_id', 'category_id', 'cents')->get();
 
-        return DB::table('transactions as t')->join('branches as b', 'b.id', '=', 't.branch_id')
-            ->whereNotNull('b.expense_approval_threshold_cents')
-            ->whereIn('t.branch_id', $pairs->pluck(0)->unique()->all())->whereIn('t.category_id', $pairs->pluck(1)->unique()->all())
-            ->where('t.type', Transaction::EXPENSE)->where('t.status', 'posted')->whereNull('t.approval_status')
-            ->whereDate('t.txn_date', '>=', $since)->whereDate('t.txn_date', '<=', $today)
-            ->whereRaw("$x <= b.expense_approval_threshold_cents")
-            ->groupBy('t.branch_id', 't.category_id')
-            ->selectRaw("t.branch_id, t.category_id, COUNT(*) as n, COALESCE(SUM($x), 0) as c")->get()
-            ->mapWithKeys(fn ($r) => [$r->branch_id.':'.$r->category_id => ['count' => (int) $r->n, 'amount' => Money::fromCents((int) $r->c)]])->all();
+        $out = [];
+        foreach ($rows as $t) {
+            $limit = $limits[$t->id];
+            if ($limit === null) {
+                continue;
+            }
+            $n = 0;
+            $c = 0;
+            foreach ($amounts as $r) {
+                if ((int) $r->branch_id === (int) $t->branch_id && (int) $r->category_id === (int) $t->category_id && (int) $r->cents <= $limit) {
+                    $n += (int) $r->n;
+                    $c += (int) $r->cents * (int) $r->n;
+                }
+            }
+            $out[$t->id] = ['count' => $n, 'amount' => Money::fromCents($c)];
+        }
+
+        return $out;
     }
 
     /** "Utilities > Electricity" */

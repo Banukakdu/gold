@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use App\Services\ChartOfAccounts;
-use App\Support\Money;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -36,20 +35,31 @@ class Branch extends Model
         return $this->belongsToMany(User::class)->withPivot('is_default')->withTimestamps();
     }
 
-    /** AG-064 R2: expenses above this many cents need approval; null = never, 0 = every expense. */
-    public function expenseApprovalThresholdCents(): ?int
+    /** Expense approval modes (docs/specs/expense-approval-default-limit.md R1). */
+    public const APPROVAL_DEFAULT = 'default';
+
+    public const APPROVAL_OWN = 'own';
+
+    public const APPROVAL_NONE = 'none';
+
+    public const APPROVAL_MODES = [self::APPROVAL_DEFAULT, self::APPROVAL_OWN, self::APPROVAL_NONE];
+
+    public function expenseApprovalMode(): string
+    {
+        $v = $this->getAttribute('expense_approval_mode');
+
+        return in_array($v, self::APPROVAL_MODES, true) ? $v : self::APPROVAL_DEFAULT;
+    }
+
+    /**
+     * The branch's OWN limit in cents (mode `own` only; null otherwise). Not the effective limit: every reader of the
+     * limit uses ExpenseApprovals::effectiveLimit (R2).
+     */
+    public function expenseApprovalOwnThresholdCents(): ?int
     {
         $v = $this->getAttribute('expense_approval_threshold_cents');
 
-        return $v === null ? null : (int) $v;
-    }
-
-    /** The limit as a decimal string ("50000.00") or null, for the API. */
-    public function expenseApprovalThreshold(): ?string
-    {
-        $c = $this->expenseApprovalThresholdCents();
-
-        return $c === null ? null : Money::fromCents($c);
+        return $v === null || $this->expenseApprovalMode() !== self::APPROVAL_OWN ? null : (int) $v;
     }
 
     public static function main(): self
