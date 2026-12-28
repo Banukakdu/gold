@@ -31,6 +31,9 @@ class TransferApprovals extends ApprovalRequests
 
     public const OWN_REQUEST = 'You requested this transfer. Someone else in Main must approve it.';
 
+    /** AG-041a R5: the requester of a held top-up; only a Super Admin decides it. */
+    public const OWN_TOP_UP = 'You requested this top-up. A Super Admin must approve it.';
+
     /** AG-041a R5 (accounting review MUST 1): for a top-up MAIN is the requester, so only a Super Admin decides. */
     public const TOP_UP_BY_SUPER_ADMIN = 'Top-ups above the threshold are approved by a Super Admin.';
 
@@ -151,7 +154,7 @@ class TransferApprovals extends ApprovalRequests
         abort_unless($t && $this->visible($t, $user, $ctx), 404);
         abort_unless($this->isRequest($t), 422, self::NOT_WAITING);
         abort_unless($this->isApprover($user, $ctx), 403, self::BY_MAIN);
-        abort_if((int) $t->created_by === (int) $user->id, 403, self::OWN_REQUEST);
+        abort_if((int) $t->created_by === (int) $user->id, 403, $t->type === Transaction::FUND_ALLOCATION ? self::OWN_TOP_UP : self::OWN_REQUEST);
         abort_unless($this->mayDecideType($t, $user), 403, self::TOP_UP_BY_SUPER_ADMIN);
         $this->assertPending($t);
 
@@ -213,8 +216,10 @@ class TransferApprovals extends ApprovalRequests
         $toApprove = ['data' => [], 'total' => 0, 'amount' => '0.00'];
         if ($approver) {
             $q = $pending();
-            $toApprove['total'] = (clone $q)->count();
-            $toApprove['amount'] = Money::fromCents((int) (clone $q)->toBase()->selectRaw('COALESCE(SUM('.Money::sqlCents('amount').'), 0) as c')->value('c'));
+            // AG-041a R5: the count and amount are what this user can decide; top-ups shown read-only are not counted.
+            $decidable = (clone $q)->when(! $user->is_super_admin, fn ($w) => $w->where('type', '!=', Transaction::FUND_ALLOCATION));
+            $toApprove['total'] = (clone $decidable)->count();
+            $toApprove['amount'] = Money::fromCents((int) (clone $decidable)->toBase()->selectRaw('COALESCE(SUM('.Money::sqlCents('amount').'), 0) as c')->value('c'));
             $rows = $withDates($q->limit(self::WIDGET_ROWS)->get());
             $ctxData = $this->pageData($rows, $today, $threshold);
             $toApprove['data'] = $rows->map(fn (Transaction $t) => $this->row($t, $user, $today, $threshold, true, $ctxData))->all();

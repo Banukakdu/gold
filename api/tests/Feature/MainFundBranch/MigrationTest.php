@@ -7,6 +7,7 @@ use App\Models\Role;
 use Database\Seeders\DatabaseSeeder;
 use Database\Seeders\PermissionSeeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
 
@@ -95,8 +96,10 @@ class MigrationTest extends TestCase
         $before = fn (int $id) => DB::table('role_has_permissions')->where('role_id', $id)->pluck('permission_id')->sort()->values()->all();
         [$narrowBefore, $kdyBefore] = [$before($mainNarrow), $before($kdyFull)];
 
+        Log::spy();
         $this->artisan('migrate', ['--force' => true])->assertExitCode(0);
         app(PermissionRegistrar::class)->forgetCachedPermissions();
+        Log::shouldHaveReceived('info')->with('main_fund_branch: transfer.fund_branch granted to 1 MAIN role(s).')->once();
 
         $t = $this->templates();
         $this->assertContains(self::KEY, $t['Branch Admin']);
@@ -109,6 +112,10 @@ class MigrationTest extends TestCase
         $audit = AuditLog::where('event', 'role.updated')->where('new_values->source', 'migration main_fund_branch')->sole();
         $this->assertSame([$mainFull, $main], [(int) $audit->auditable_id, (int) $audit->branch_id]);
         $this->assertSame([self::KEY], array_values(array_diff($audit->new_values['permissions'], $audit->old_values['permissions'])));
+        // Review: the template grant is audited too, under its own source (so the release note's source lists MAIN roles only).
+        $tpl = AuditLog::where('event', 'role.updated')->where('new_values->source', 'migration main_fund_branch template')->sole();
+        $this->assertSame([Role::whereNull('branch_id')->where('name', 'Branch Admin')->value('id'), null], [(int) $tpl->auditable_id, $tpl->branch_id]);
+        $this->assertSame([self::KEY], array_values(array_diff($tpl->new_values['permissions'], $tpl->old_values['permissions'])));
 
         // Running again (a partial run, or the seeder afterwards) changes nothing.
         (require base_path(self::FILE))->up();
@@ -116,6 +123,7 @@ class MigrationTest extends TestCase
         $this->assertSame($t, $this->templates());
         $this->assertSame(1, DB::table('permissions')->where('name', self::KEY)->count());
         $this->assertSame(1, AuditLog::where('new_values->source', 'migration main_fund_branch')->count());
+        $this->assertSame(1, AuditLog::where('new_values->source', 'migration main_fund_branch template')->count());
 
         // Rollback: the key and its grants go, one audited role.updated row per role that loses it.
         $holders = DB::table('role_has_permissions')->whereIn('permission_id', DB::table('permissions')->where('name', self::KEY)->pluck('id'))->count();

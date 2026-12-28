@@ -36,7 +36,7 @@ import { toCents } from '../../core/approvals';
       @if (typeLabel(); as t) { <p class="muted wide">Type: {{ t }}</p> }
       <label>Amount <input type="number" name="amount" [(ngModel)]="m.amount" (ngModelChange)="amount.set($event)" min="0.01" step="0.01" required /></label>
       @if (needsApproval()) {
-        <p class="alert info wide">Above {{ threshold() | money }}: this transfer needs Main's approval before it is posted.</p>
+        <p class="alert info wide">Above {{ threshold() | money }}: this transfer needs {{ typeLabel() === 'Top-up' ? "a Super Admin's" : "Main's" }} approval before it is posted.</p>
       }
       <label>Date <input type="date" name="txn_date" [(ngModel)]="m.txn_date" [max]="today" required /></label>
       @for (w of lateWarnings(); track w) { <p class="warn wide">{{ w }}</p> }

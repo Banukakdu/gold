@@ -26,6 +26,9 @@ class InAppNotification extends Notification
     /** Default-limit spec accounting review SHOULD 5: a Super Admin loosened expense approval (other Super Admins only). */
     public const EXPENSE_APPROVAL_LOOSENED = 'expense.approval_loosened';
 
+    /** AG-041a accounting review SHOULD 5: a top-up by a non-Super-Admin was posted (active Super Admins, MAIN). */
+    public const TOP_UP_POSTED = 'transfer.top_up_posted';
+
     public const RECEIPT_REQUESTED = 'transfer.receipt_requested';
 
     public const RECEIPT_DISPUTED = 'transfer.receipt_disputed';

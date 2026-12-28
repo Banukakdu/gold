@@ -42,7 +42,8 @@ class ApprovalTest extends MainFundBranchTestCase
             ->filter(fn ($n) => (int) ($n->data['transaction_id'] ?? 0) === $t['id'])->pluck('notifiable_id')->map(fn ($v) => (int) $v)->values()->all();
         $this->assertSame([$this->admin->id], $recipients);
 
-        $this->decide('approve', $t['id'], $this->mainBa, $this->main)->assertForbidden()->assertJsonPath('message', TransferApprovals::OWN_REQUEST);
+        $this->decide('approve', $t['id'], $this->mainBa, $this->main)->assertForbidden()
+            ->assertJsonPath('message', 'You requested this top-up. A Super Admin must approve it.');
         $this->decide('approve', $t['id'], $this->mainBa2, $this->main)->assertForbidden()
             ->assertJsonPath('message', 'Top-ups above the threshold are approved by a Super Admin.');
         $this->decide('reject', $t['id'], $this->mainBa2, $this->main, ['comment' => 'Please split this top-up'])->assertForbidden()
@@ -53,6 +54,11 @@ class ApprovalTest extends MainFundBranchTestCase
         $row = collect($this->as($this->mainBa2, $this->main)->getJson('/api/v1/transfer-approvals')->assertOk()->json('to_approve.data'))->firstWhere('id', $t['id']);
         $this->assertNotNull($row);
         $this->assertFalse($row['can_approve']);
+        // Review: the to_approve total / amount count only what MAIN-BA2 can decide; the Super Admin's include it.
+        $this->assertSame([0, '0.00'], [$this->as($this->mainBa2, $this->main)->getJson('/api/v1/transfer-approvals')->json('to_approve.total'),
+            $this->as($this->mainBa2, $this->main)->getJson('/api/v1/transfer-approvals')->json('to_approve.amount')]);
+        $this->assertSame([1, '30000.00'], [$this->sa()->getJson('/api/v1/transfer-approvals')->json('to_approve.total'),
+            $this->sa()->getJson('/api/v1/transfer-approvals')->json('to_approve.amount')]);
         $this->assertFalse($this->as($this->mainBa2, $this->main)->getJson("/api/v1/transactions/{$t['id']}")->assertOk()->json('can_approve'));
         $saRow = collect($this->sa()->getJson('/api/v1/transfer-approvals')->assertOk()->json('to_approve.data'))->firstWhere('id', $t['id']);
         $this->assertTrue($saRow['can_approve']);
