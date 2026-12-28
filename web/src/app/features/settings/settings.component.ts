@@ -170,8 +170,9 @@ const SAMPLE = '2026-10-05';
             <input name="transfer_approval_threshold" inputmode="decimal" [(ngModel)]="form.transfer_approval_threshold" placeholder="Never" />
             @if (err()['transfer_approval_threshold']) { <span class="neg">{{ err()['transfer_approval_threshold'] }}</span> }
           </label>
-          <small class="muted">Leave empty for never. 0 means every branch transfer and fund return. Applies to branch transfers and fund
-            returns made by branch users; Super Admin transfers and internal transfers are never held. Grant 'transfer.approve' in MAIN before setting this.</small>
+          <small class="muted">Leave empty for never. 0 means every branch transfer, fund return and top-up. Applies to branch transfers, fund
+            returns and top-ups made by users who are not Super Admin; Super Admin transfers and internal transfers are never held. Top-ups are
+            approved by a Super Admin; branch transfers and fund returns by Main ('transfer.approve' in MAIN, grant it before setting this).</small>
           @if (s.transfer_approval_warning) { <div class="warn">{{ s.transfer_approval_warning }}</div> }
           <div class="changed">{{ changed('transfer_approval_threshold') }}</div>
         </fieldset>

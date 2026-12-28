@@ -44,7 +44,10 @@ class SendInAppNotifications
 {
     public function __construct(private InAppNotifications $inApp) {}
 
-    /** R1 approval request: MAIN approvers and Super Admins except the requester (R2), plus the optional email (R7). */
+    /**
+     * R1 approval request: MAIN approvers and Super Admins except the requester (R2), plus the optional email (R7). A
+     * top-up (AG-041a R5): Super Admins only.
+     */
     public function handleApprovalRequested(TransferApprovalRequested $event): void
     {
         $this->guard(function () use ($event) {
@@ -53,7 +56,9 @@ class SendInAppNotifications
                 return;
             }
             $main = Branch::main();
-            $users = $this->inApp->eligible($this->inApp->approvers(), $event->userId)->except([(int) $t->created_by]);
+            // AG-041a R5 (accounting review MUST 1): a top-up is decided by a Super Admin only, so only they are told.
+            $approvers = $t->type === Transaction::FUND_ALLOCATION ? $this->inApp->superAdmins() : $this->inApp->approvers();
+            $users = $this->inApp->eligible($approvers, $event->userId)->except([(int) $t->created_by]);
             $data = $this->data($t, $main, "{$t->ref_no} needs approval",
                 $this->route($t).', '.Money::format($t->amount).', requested by '.$this->name($t->created_by));
             foreach ($users as $u) {

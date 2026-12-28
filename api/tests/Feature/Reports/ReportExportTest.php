@@ -212,7 +212,7 @@ class ReportExportTest extends ReportTestCase
     {
         $pdf = $this->export('cash-book', $this->october(), 'pdf')->getContent();
         $text = implode(' ', $this->pdfPages($pdf));
-        foreach (['Income', 'Expense', 'Fund allocation', 'Branch transfer', 'Internal transfer', 'Reversal'] as $label) {
+        foreach (['Income', 'Expense', 'Top-up', 'Branch transfer', 'Internal transfer', 'Reversal'] as $label) {
             $this->assertStringContainsString(" {$label} ", $text);
         }
         $this->assertStringNotContainsString('fund_allocation', $text);
@@ -223,7 +223,7 @@ class ReportExportTest extends ReportTestCase
             $values[] = (string) $ws->getCell([2, $row->getRowIndex()])->getValue().'|'.(string) $ws->getCell([3, $row->getRowIndex()])->getValue();
         }
         $this->assertContains('Day total (opening 170,000.00)|', $values);
-        $this->assertNotEmpty(preg_grep('/\|Fund allocation$/', $values));
+        $this->assertNotEmpty(preg_grep('/\|Top-up$/', $values));
         $this->assertEmpty(preg_grep('/\|fund_allocation$/', $values));
 
         $matrix = $this->export('transfers', $this->october(), 'pdf', $this->admin, 'all')->getContent();

@@ -11,7 +11,7 @@ import { colomboToday } from '../../core/dates';
 import { SettingsService } from '../../core/settings.service';
 import { toCents } from '../../core/approvals';
 
-/** Branch-to-branch, internal, or back-to-Main transfer. */
+/** Branch-to-branch, internal, back-to-Main transfer, or (Super Admin / MAIN `transfer.fund_branch`) a top-up of a branch. */
 @Component({
   standalone: true,
   imports: [FormsModule, MoneyPipe, LockBannerComponent],
@@ -62,14 +62,14 @@ export class TransferFormComponent implements OnInit {
   threshold = computed(() => this.settings.settings()?.transfer_approval_threshold ?? null);
 
   /**
-   * AG-051 S2 (display only; the server decides, R2): threshold set, not Super Admin, a branch transfer or fund return,
-   * amount strictly above the threshold, compared in cents.
+   * AG-051 S2 (display only; the server decides, R2): threshold set, not Super Admin, a branch transfer, fund return or
+   * (AG-041a R5) top-up, amount strictly above the threshold, compared in cents.
    */
   needsApproval = computed(() => {
     const t = toCents(this.threshold());
     const a = toCents(this.amount());
     const type = this.typeLabel();
-    return t !== null && a !== null && !this.auth.isSuperAdmin() && (type === 'Branch transfer' || type === 'Fund return to Main') && a > t;
+    return t !== null && a !== null && !this.auth.isSuperAdmin() && ['Branch transfer', 'Fund return to Main', 'Top-up'].includes(type) && a > t;
   });
   mine = signal<Account[]>([]);
   destinations = signal<Account[]>([]);
@@ -86,12 +86,14 @@ export class TransferFormComponent implements OnInit {
   }
 
   /**
-   * Fund return spec section 4: Main accounts first, then one group per branch code. A non-super user sending from a
-   * Main account sees Main accounts only (G4; the server refuses Main -> branch for them anyway).
+   * Fund return spec section 4: Main accounts first, then one group per branch code. A user sending from a Main account
+   * sees Main accounts only unless they are Super Admin or hold transfer.fund_branch while working in MAIN (AG-041a;
+   * the server refuses Main -> branch for the others anyway).
    */
   toGroups = computed(() => {
     const fromId = this.fromId();
-    const mainOnly = !!this.branchOf(fromId)?.is_main && !this.auth.isSuperAdmin();
+    const mayFund = this.auth.isSuperAdmin() || (!!this.auth.activeBranch()?.is_main && this.auth.can('transfer.fund_branch'));
+    const mainOnly = !!this.branchOf(fromId)?.is_main && !mayFund;
     const groups = new Map<string, Account[]>();
     const list = this.destinations().filter(a => a.id !== fromId && (!mainOnly || a.branch?.is_main));
     for (const a of [...list.filter(a => a.branch?.is_main), ...list.filter(a => !a.branch?.is_main)
@@ -159,7 +161,7 @@ export class TransferFormComponent implements OnInit {
         this.warning.set(r.warning ?? '');
         this.saved.set(r.status === 'pending'
           ? `${r.ref_no} sent for approval. Balances do not change until it is approved.`
-          : `${r.type === 'fund_return' ? 'Fund return' : 'Transfer'} ${r.ref_no}`);
+          : `${r.type === 'fund_return' ? 'Fund return' : r.type === 'fund_allocation' ? 'Top-up' : 'Transfer'} ${r.ref_no}`);
         this.m['amount'] = null; this.amount.set(null); this.m['note'] = ''; this.busy.set(false); this.ngOnInit();
       },
       error: e => { this.error.set(errorText(e)); this.busy.set(false); },

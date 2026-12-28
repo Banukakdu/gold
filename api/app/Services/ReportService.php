@@ -75,7 +75,7 @@ class ReportService
     public const TYPE_LABELS = [
         Transaction::CAPITAL => 'Capital',
         Transaction::OPENING_ALLOCATION => 'Opening balance',
-        Transaction::FUND_ALLOCATION => 'Fund allocation',
+        Transaction::FUND_ALLOCATION => 'Top-up',
         Transaction::FUND_RETURN => 'Fund return',
         Transaction::BRANCH_TRANSFER => 'Branch transfer',
         Transaction::INTERNAL_TRANSFER => 'Internal transfer',

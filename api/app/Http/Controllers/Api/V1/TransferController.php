@@ -4,8 +4,11 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Account;
+use App\Models\Branch;
 use App\Models\Transaction;
+use App\Models\User;
 use App\Services\LedgerService;
+use App\Support\BranchContext;
 use App\Support\BusinessDate;
 use Illuminate\Http\Request;
 
@@ -49,8 +52,9 @@ class TransferController extends Controller
         ]);
         $from = Account::with('branch')->findOrFail($d['from_account_id']); // branch-scoped: must be own branch
         $to = Account::withoutGlobalScopes()->with('branch')->findOrFail($d['to_account_id']);
-        // Fund return G4 / R9: Main -> branch is an allocation, Super Admin only. Checked before anything is posted.
-        if ($from->branch->is_main && ! $to->branch->is_main && ! $request->user()->is_super_admin) {
+        // AG-041a R2 (replaces fund return G4): Main -> branch is a top-up (fund_allocation), allowed for a Super Admin or
+        // a user holding transfer.fund_branch while the active branch is MAIN. Checked before anything is posted.
+        if ($from->branch->is_main && ! $to->branch->is_main && ! $this->mayFundBranch($request->user())) {
             abort(403, self::MAIN_TO_BRANCH);
         }
 
@@ -61,7 +65,18 @@ class TransferController extends Controller
         return response()->json($txn, 201);
     }
 
-    public const MAIN_TO_BRANCH = 'Only a Super Admin can send funds from Main to a branch. Use "Fund a branch".';
+    public const MAIN_TO_BRANCH = 'You do not have permission to send funds from Main to a branch (transfer.fund_branch). Ask a Super Admin.';
+
+    /** AG-041a R2: the key only counts while the active branch is MAIN (like transfer.approve). */
+    private function mayFundBranch(User $user): bool
+    {
+        if ($user->is_super_admin) {
+            return true;
+        }
+        $ctx = app(BranchContext::class);
+
+        return $ctx->isScoped() && (int) $ctx->branchId === (int) Branch::main()->id && $user->canDo('transfer.fund_branch');
+    }
 
     /**
      * Types only a Super Admin may reverse (controls review finding 8). Capital and allocations are Super Admin only to

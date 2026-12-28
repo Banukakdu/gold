@@ -18,7 +18,11 @@ final class TwoFactorPolicy
      * Keys that let someone create logins or change access, plus the second person of the maker-checker controls
      * (accounting review 1). A later key that grants access or approval is added here only.
      */
-    public const ADMIN_KEYS = ['user.create', 'user.edit', 'role.manage', 'transfer.approve', 'expense.approve'];
+    public const ADMIN_KEYS = [
+        'user.create', 'user.edit', 'role.manage', 'transfer.approve', 'expense.approve',
+        // AG-041a accounting review SHOULD 4: moves head-office cash to a branch with no second person below the threshold.
+        'transfer.fund_branch',
+    ];
 
     public const PENDING_LIMIT = 50;
 

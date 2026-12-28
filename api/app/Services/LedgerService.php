@@ -230,7 +230,12 @@ class LedgerService
             if ($this->transferType($from, $to) !== $t->type) {
                 throw new LedgerException('The accounts of this request no longer match its type. Reject it and request again.');
             }
-            $this->assertOpenFor($lines, headOfficeOf: $t->type === Transaction::FUND_RETURN ? 'fund return' : 'transfer');
+            // AG-041a R5: for a top-up MAIN is the sender, not the head-office side (plain lock message).
+            $this->assertOpenFor($lines, headOfficeOf: match ($t->type) {
+                Transaction::FUND_RETURN => 'fund return',
+                Transaction::FUND_ALLOCATION => null,
+                default => 'transfer',
+            });
             $availableBefore = Money::add($from->current_balance);
             $this->assertFunds($from, $amount);
 
