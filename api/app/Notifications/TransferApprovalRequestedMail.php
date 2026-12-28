@@ -46,9 +46,16 @@ class TransferApprovalRequestedMail extends Notification implements ShouldQueue
         if ($user === null || ! ($user->approval_request_email ?? true)) {
             return false;
         }
-        $state = Transaction::withoutGlobalScopes()->whereKey($this->transactionId)->value('approval_status');
+        $t = Transaction::withoutGlobalScopes()->whereKey($this->transactionId)->first(['approval_status', 'type']);
+        if ($t === null || $t->approval_status !== TransferApprovals::PENDING) {
+            return false;
+        }
+        // AG-041a R5: a top-up is decided by a Super Admin only.
+        if ($t->type === Transaction::FUND_ALLOCATION) {
+            return $user->status === 'active' && (bool) $user->is_super_admin;
+        }
 
-        return $state === TransferApprovals::PENDING && app(InAppNotifications::class)->isTransferApprover($user);
+        return app(InAppNotifications::class)->isTransferApprover($user);
     }
 
     public function toMail(object $notifiable): MailMessage

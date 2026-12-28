@@ -103,6 +103,8 @@ class EnforcementTest extends TwoFactorTestCase
         $this->custom('create@x.com', ['user.create']);
         $this->custom('transfer@x.com', ['transfer.approve']);
         $this->custom('expense@x.com', ['expense.approve']);
+        // AG-041a accounting review SHOULD 4: the only admin-type key is transfer.fund_branch.
+        $this->custom('fund@x.com', ['transfer.fund_branch', 'transfer.create']);
         $this->custom('voids@x.com', ['income.void', 'expense.void', 'transfer.reverse']);
         $this->member('acc@x.com', 'Accountant');
         $inactive = $this->custom('inactive@x.com', ['user.edit', 'role.manage']);
@@ -112,14 +114,14 @@ class EnforcementTest extends TwoFactorTestCase
         setPermissionsTeamId($gal->id);
         $nonMember->assignRole($this->branchRole($gal, 'Branch Admin'));
 
-        foreach (['ba@x.com', 'create@x.com', 'transfer@x.com', 'expense@x.com'] as $email) {
+        foreach (['ba@x.com', 'create@x.com', 'transfer@x.com', 'expense@x.com', 'fund@x.com'] as $email) {
             $this->login($email)->assertOk()->assertJsonPath('two_factor', 'enrol');
         }
         foreach (['voids@x.com', 'acc@x.com', 'inactive@x.com', 'nonmember@x.com'] as $email) {
             $this->login($email)->assertOk()->assertJsonStructure(['token', 'user']);
         }
         $this->login($this->admin->email, self::ADMIN_PASSWORD)->assertOk()->assertJsonPath('two_factor', 'enrol');
-        $this->assertSame(TwoFactorPolicy::ADMIN_KEYS, ['user.create', 'user.edit', 'role.manage', 'transfer.approve', 'expense.approve']);
+        $this->assertSame(TwoFactorPolicy::ADMIN_KEYS, ['user.create', 'user.edit', 'role.manage', 'transfer.approve', 'expense.approve', 'transfer.fund_branch']);
     }
 
     public function test_ac60_an_approvers_existing_token_is_limited(): void

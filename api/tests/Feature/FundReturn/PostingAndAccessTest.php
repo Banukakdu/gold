@@ -100,15 +100,24 @@ class PostingAndAccessTest extends FundReturnTestCase
         $this->assertArrayNotHasKey('current_balance', $rows[0], 'destinations expose no balances');
     }
 
-    /** AC 17 (G4 / R9): Main -> branch through /transfers is Super Admin only; MAIN internal stays allowed. */
+    /**
+     * AC 17 (G4 / R9, superseded by docs/specs/main-admin-fund-branch.md AC 29): Main -> branch through /transfers needs
+     * a Super Admin or transfer.fund_branch in MAIN. The MAIN Accountant is refused, the MAIN Branch Admin posts a top-up;
+     * MAIN internal stays allowed.
+     */
     public function test_ac17_main_user_cannot_send_main_funds_to_a_branch(): void
     {
         $mainCash = $this->mainCash();
         $before = $this->state();
         $this->as($this->mainAccUser, $this->main)->postJson('/api/v1/transfers', ['from_account_id' => $this->mainAcc->id, 'to_account_id' => $this->kdyCash->id,
             'amount' => '1000.00', 'txn_date' => '2026-11-18', 'note' => 'Top-up'])
-            ->assertForbidden()->assertJsonPath('message', 'Only a Super Admin can send funds from Main to a branch. Use "Fund a branch".');
+            ->assertForbidden()->assertJsonPath('message', 'You do not have permission to send funds from Main to a branch (transfer.fund_branch). Ask a Super Admin.');
         $this->assertSame($before, $this->state());
+
+        $mainBa = $this->userIn($this->main, 'Branch Admin');
+        $ba = $this->as($mainBa, $this->main)->postJson('/api/v1/transfers', ['from_account_id' => $this->mainAcc->id, 'to_account_id' => $this->kdyCash->id,
+            'amount' => '1000.00', 'txn_date' => '2026-11-18', 'note' => 'Top-up'])->assertCreated()->json();
+        $this->assertSame(['fund_allocation', 'posted'], [$ba['type'], $ba['status']]);
 
         $int = $this->as($this->mainAccUser, $this->main)->postJson('/api/v1/transfers', ['from_account_id' => $this->mainAcc->id, 'to_account_id' => $mainCash->id,
             'amount' => '1000.00', 'txn_date' => '2026-11-18', 'note' => 'Petty cash'])->assertCreated()->json();

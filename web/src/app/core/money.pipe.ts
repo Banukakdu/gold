@@ -12,7 +12,7 @@ export class MoneyPipe implements PipeTransform {
 export const TYPE_LABELS: Record<string, string> = {
   capital: 'Capital',
   opening_allocation: 'Opening balance',
-  fund_allocation: 'Fund allocation',
+  fund_allocation: 'Top-up',
   fund_return: 'Fund return',
   branch_transfer: 'Branch transfer',
   internal_transfer: 'Internal transfer',

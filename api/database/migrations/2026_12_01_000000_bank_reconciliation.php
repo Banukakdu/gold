@@ -35,8 +35,8 @@ return new class extends Migration
 
     public const GRANT_SOURCE = 'migration bank_reconciliation (AG-033)';
 
-    /** Keys that only ever counted in MAIN (AG-051): not required of a full copy. */
-    public const MAIN_ONLY = ['transfer.approve'];
+    /** Keys that only ever counted in MAIN (AG-051, AG-041a): not required of a full copy. */
+    public const MAIN_ONLY = ['transfer.approve', 'transfer.fund_branch'];
 
     /**
      * Keys added to the catalogue after this migration (AG-033d). On an upgrade from before AG-051 that runs this and the

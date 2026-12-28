@@ -29,8 +29,8 @@ return new class extends Migration
 
     public const SOURCE = 'migration expense_approvals (AG-064)';
 
-    /** Keys that only ever counted in MAIN and were granted to MAIN copies only (AG-051): not required of a full copy. */
-    public const MAIN_ONLY = ['transfer.approve'];
+    /** Keys that only ever counted in MAIN and were granted to MAIN copies only (AG-051, AG-041a): not required of a full copy. */
+    public const MAIN_ONLY = ['transfer.approve', 'transfer.fund_branch'];
 
     /**
      * Keys added to the catalogue after this migration (AG-033, AG-033d). On an upgrade from before AG-051 that runs this

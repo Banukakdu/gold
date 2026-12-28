@@ -8,6 +8,7 @@ use App\Events\ExportFinished;
 use App\Events\ReconciliationCheckCancelled;
 use App\Events\ReconciliationChecked;
 use App\Events\ReconciliationCheckWithdrawn;
+use App\Events\TopUpPosted;
 use App\Events\TransferApprovalDecided;
 use App\Events\TransferApprovalRequested;
 use App\Events\TransferReceiptChanged;
@@ -44,7 +45,10 @@ class SendInAppNotifications
 {
     public function __construct(private InAppNotifications $inApp) {}
 
-    /** R1 approval request: MAIN approvers and Super Admins except the requester (R2), plus the optional email (R7). */
+    /**
+     * R1 approval request: MAIN approvers and Super Admins except the requester (R2), plus the optional email (R7). A
+     * top-up (AG-041a R5): Super Admins only.
+     */
     public function handleApprovalRequested(TransferApprovalRequested $event): void
     {
         $this->guard(function () use ($event) {
@@ -53,7 +57,9 @@ class SendInAppNotifications
                 return;
             }
             $main = Branch::main();
-            $users = $this->inApp->eligible($this->inApp->approvers(), $event->userId)->except([(int) $t->created_by]);
+            // AG-041a R5 (accounting review MUST 1): a top-up is decided by a Super Admin only, so only they are told.
+            $approvers = $t->type === Transaction::FUND_ALLOCATION ? $this->inApp->superAdmins() : $this->inApp->approvers();
+            $users = $this->inApp->eligible($approvers, $event->userId)->except([(int) $t->created_by]);
             $data = $this->data($t, $main, "{$t->ref_no} needs approval",
                 $this->route($t).', '.Money::format($t->amount).', requested by '.$this->name($t->created_by));
             foreach ($users as $u) {
@@ -91,6 +97,27 @@ class SendInAppNotifications
             // The event names the actor; null is the expiry job (no actor), whoever is signed in.
             $this->inApp->send([$requester], $event->userId, N::APPROVAL_DECIDED,
                 $this->data($t, $this->branch($t->branch_id), $title, $this->route($t).', '.Money::format($t->amount).', '.$detail));
+        });
+    }
+
+    /**
+     * AG-041a accounting review SHOULD 5: every active Super Admin (except the actor) learns of a top-up posted by a
+     * user who is not a Super Admin, directly or on approval of a held request. Tagged MAIN (the sending branch).
+     */
+    public function handleTopUpPosted(TopUpPosted $event): void
+    {
+        $this->guard(function () use ($event) {
+            $t = $this->transfer($event->transactionId);
+            if (! $t || $t->type !== Transaction::FUND_ALLOCATION || $t->status !== 'posted') {
+                return;
+            }
+            $by = $this->name($t->created_by);
+            $body = 'From '.$this->side($t->fromAccount).' to '.$this->side($t->toAccount).', '.Money::format($t->amount).', posted by '.$by;
+            if ($t->approved_by) {
+                $body .= ', approved by '.$this->name((int) $t->approved_by);
+            }
+            $this->inApp->send($this->inApp->superAdmins(), $event->userId, N::TOP_UP_POSTED, $this->data($t, $this->branch($t->branch_id),
+                "Top-up {$t->ref_no} of ".Money::format($t->amount)." to {$this->code($t->toAccount)} posted by {$by}.", $body.'.'));
         });
     }
 

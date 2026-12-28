@@ -24,12 +24,18 @@ use Illuminate\Support\Facades\DB;
  */
 class TransferApprovals extends ApprovalRequests
 {
-    /** R2: only these types are ever held. */
-    public const TYPES = [Transaction::BRANCH_TRANSFER, Transaction::FUND_RETURN];
+    /** R2: only these types are ever held. AG-041a R5: a top-up (fund_allocation) by a non-Super-Admin too. */
+    public const TYPES = [Transaction::BRANCH_TRANSFER, Transaction::FUND_RETURN, Transaction::FUND_ALLOCATION];
 
     public const BY_MAIN = 'Transfers are approved by Main.';
 
     public const OWN_REQUEST = 'You requested this transfer. Someone else in Main must approve it.';
+
+    /** AG-041a R5: the requester of a held top-up; only a Super Admin decides it. */
+    public const OWN_TOP_UP = 'You requested this top-up. A Super Admin must approve it.';
+
+    /** AG-041a R5 (accounting review MUST 1): for a top-up MAIN is the requester, so only a Super Admin decides. */
+    public const TOP_UP_BY_SUPER_ADMIN = 'Top-ups above the threshold are approved by a Super Admin.';
 
     public function types(): array
     {
@@ -109,6 +115,12 @@ class TransferApprovals extends ApprovalRequests
         return $ctx->isScoped() && (int) $ctx->branchId === (int) Branch::main()->id && $user->canDo('transfer.approve');
     }
 
+    /** AG-041a R5 (accounting review MUST 1): a held top-up is decided by a Super Admin only. */
+    public function mayDecideType(Transaction $t, User $user): bool
+    {
+        return $t->type !== Transaction::FUND_ALLOCATION || $user->is_super_admin;
+    }
+
     /** POST /transfer-approvals/{id}/approve: R9 order, then LedgerService::postApproved (R5, R6). */
     public function approve(int $id, array $input, User $user): Transaction
     {
@@ -142,7 +154,8 @@ class TransferApprovals extends ApprovalRequests
         abort_unless($t && $this->visible($t, $user, $ctx), 404);
         abort_unless($this->isRequest($t), 422, self::NOT_WAITING);
         abort_unless($this->isApprover($user, $ctx), 403, self::BY_MAIN);
-        abort_if((int) $t->created_by === (int) $user->id, 403, self::OWN_REQUEST);
+        abort_if((int) $t->created_by === (int) $user->id, 403, $t->type === Transaction::FUND_ALLOCATION ? self::OWN_TOP_UP : self::OWN_REQUEST);
+        abort_unless($this->mayDecideType($t, $user), 403, self::TOP_UP_BY_SUPER_ADMIN);
         $this->assertPending($t);
 
         return $t;
@@ -203,8 +216,10 @@ class TransferApprovals extends ApprovalRequests
         $toApprove = ['data' => [], 'total' => 0, 'amount' => '0.00'];
         if ($approver) {
             $q = $pending();
-            $toApprove['total'] = (clone $q)->count();
-            $toApprove['amount'] = Money::fromCents((int) (clone $q)->toBase()->selectRaw('COALESCE(SUM('.Money::sqlCents('amount').'), 0) as c')->value('c'));
+            // AG-041a R5: the count and amount are what this user can decide; top-ups shown read-only are not counted.
+            $decidable = (clone $q)->when(! $user->is_super_admin, fn ($w) => $w->where('type', '!=', Transaction::FUND_ALLOCATION));
+            $toApprove['total'] = (clone $decidable)->count();
+            $toApprove['amount'] = Money::fromCents((int) (clone $decidable)->toBase()->selectRaw('COALESCE(SUM('.Money::sqlCents('amount').'), 0) as c')->value('c'));
             $rows = $withDates($q->limit(self::WIDGET_ROWS)->get());
             $ctxData = $this->pageData($rows, $today, $threshold);
             $toApprove['data'] = $rows->map(fn (Transaction $t) => $this->row($t, $user, $today, $threshold, true, $ctxData))->all();
@@ -258,7 +273,7 @@ class TransferApprovals extends ApprovalRequests
             'requested_by' => $t->creator ? ['id' => $t->creator->id, 'name' => $t->creator->name] : null,
             'requested_by_you' => $mine,
             'requester_inactive' => $t->creator !== null && $t->creator->status !== 'active',
-            'can_approve' => $approver && ! $mine,
+            'can_approve' => $approver && ! $mine && $this->mayDecideType($t, $user),
             'can_cancel' => $mine,
         ];
     }
@@ -286,7 +301,7 @@ class TransferApprovals extends ApprovalRequests
     public function canApprove(Transaction $t, User $user): bool
     {
         return $t->approval_status === self::PENDING && in_array($t->type, self::TYPES, true) && (int) $t->created_by !== (int) $user->id
-            && $this->isApprover($user);
+            && $this->isApprover($user) && $this->mayDecideType($t, $user);
     }
 
     public function canCancel(Transaction $t, User $user): bool

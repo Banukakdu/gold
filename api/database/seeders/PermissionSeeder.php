@@ -22,6 +22,9 @@ class PermissionSeeder extends Seeder
         'transfer.create', 'transfer.reverse', 'transfer.acknowledge',
         // AG-051: approve or reject held transfers; it only counts in MAIN (R3). "*" templates only by default.
         'transfer.approve',
+        // AG-041a: send funds from a MAIN account to another branch through Transfer money (a top-up); it only counts in
+        // MAIN, like transfer.approve. "*" templates only by default.
+        'transfer.fund_branch',
         'transaction.view',
         'income.create', 'income.edit', 'income.void',
         'expense.create', 'expense.edit', 'expense.void',

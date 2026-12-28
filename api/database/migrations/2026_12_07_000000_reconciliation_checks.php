@@ -33,8 +33,8 @@ return new class extends Migration
 
     public const ACTIVE_UNIQUE_SQLITE = 'bank_statement_checks_active_unique';
 
-    /** Keys that only ever counted in MAIN (AG-051): not required of a full copy. */
-    public const MAIN_ONLY = ['transfer.approve'];
+    /** Keys that only ever counted in MAIN (AG-051, AG-041a): not required of a full copy. */
+    public const MAIN_ONLY = ['transfer.approve', 'transfer.fund_branch'];
 
     /** Columns fixed at the check; only status, ended_*, superseded_by_id and updated_at may change (once). */
     public const FROZEN = ['id', 'branch_id', 'bank_statement_id', 'account_id', 'checked_by', 'checked_at', 'compared_with', 'note',

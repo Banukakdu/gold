@@ -60,6 +60,7 @@ interface Approvals {
                           <button type="button" class="link" (click)="open(t, 'approve')">Approve</button>
                           <button type="button" class="link" (click)="open(t, 'reject')">Reject</button>
                         }
+                        @else if (t.type === 'fund_allocation') { <span class="muted">A Super Admin approves top-ups</span> }
                       </td>
                     </tr>
                   }

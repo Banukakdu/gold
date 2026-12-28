@@ -136,9 +136,10 @@ return new class extends Migration
             return;
         }
         // Keys added to the catalogue after this migration (AG-064 expense.approve, AG-033 account.reconcile, AG-033d
-        // account.reconcile_check): on an upgrade from before AG-051 that runs the later migrations in the same deploy
-        // they do not exist yet, so requiring them would make the catalogue look incomplete and grant nothing.
-        $others = array_values(array_diff(PermissionSeeder::PERMISSIONS, [self::PERMISSION, 'expense.approve', 'account.reconcile', 'account.reconcile_check']));
+        // account.reconcile_check, AG-041a transfer.fund_branch): on an upgrade from before AG-051 that runs the later
+        // migrations in the same deploy they do not exist yet, so requiring them would make the catalogue look incomplete
+        // and grant nothing.
+        $others = array_values(array_diff(PermissionSeeder::PERMISSIONS, [self::PERMISSION, 'expense.approve', 'account.reconcile', 'account.reconcile_check', 'transfer.fund_branch']));
         $otherIds = DB::table('permissions')->where('guard_name', 'web')->whereIn('name', $others)->pluck('id');
         if ($otherIds->count() !== count($others)) {
             return; // catalogue incomplete: leave roles to the Super Admin

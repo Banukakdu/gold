@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Events\ExpenseApprovalRequested;
+use App\Events\TopUpPosted;
 use App\Events\TransferApprovalRequested;
 use App\Events\TransferReceiptRequested;
 use App\Exceptions\LedgerException;
@@ -150,6 +151,12 @@ class LedgerService
                 $userId = auth()->id();
                 DB::afterCommit(fn () => TransferReceiptRequested::dispatch($txn->id, $userId));
             }
+            // AG-041a accounting review SHOULD 5: the Super Admins learn of a top-up posted by anyone else.
+            if ($type === Transaction::FUND_ALLOCATION && ! auth()->user()?->is_super_admin) {
+                $id = $txn->id;
+                $userId = auth()->id();
+                DB::afterCommit(fn () => TopUpPosted::dispatch($id, $userId));
+            }
 
             // AG-051 accounting review finding 6: a Super Admin's movement above the threshold is flagged in the audit.
             return $this->finish($txn, $rule === TransferApprovals::NOT_REQUIRED_SUPER_ADMIN ? ['approval' => $rule] : []);
@@ -230,7 +237,12 @@ class LedgerService
             if ($this->transferType($from, $to) !== $t->type) {
                 throw new LedgerException('The accounts of this request no longer match its type. Reject it and request again.');
             }
-            $this->assertOpenFor($lines, headOfficeOf: $t->type === Transaction::FUND_RETURN ? 'fund return' : 'transfer');
+            // AG-041a R5: for a top-up MAIN is the sender, not the head-office side (plain lock message).
+            $this->assertOpenFor($lines, headOfficeOf: match ($t->type) {
+                Transaction::FUND_RETURN => 'fund return',
+                Transaction::FUND_ALLOCATION => null,
+                default => 'transfer',
+            });
             $availableBefore = Money::add($from->current_balance);
             $this->assertFunds($from, $amount);
 
@@ -257,6 +269,12 @@ class LedgerService
                 $id = $t->id;
                 $userId = auth()->id();
                 DB::afterCommit(fn () => TransferReceiptRequested::dispatch($id, $userId));
+            }
+            // AG-041a accounting review SHOULD 5: a held top-up requested by a non-Super-Admin, now posted.
+            if ($t->type === Transaction::FUND_ALLOCATION && ! User::whereKey($t->created_by)->value('is_super_admin')) {
+                $id = $t->id;
+                $userId = auth()->id();
+                DB::afterCommit(fn () => TopUpPosted::dispatch($id, $userId));
             }
 
             return $this->finish($t, keepRef: true);

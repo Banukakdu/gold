@@ -12,6 +12,8 @@ export const KIND_ICON: Record<string, string> = {
   'expense.approval_requested': '?',
   'expense.approval_decided': '✓',
   'expense.approval_flagged': '!',
+  // AG-041a accounting review SHOULD 5: a top-up by a non-Super-Admin was posted (Super Admins).
+  'transfer.top_up_posted': '↑',
   'transfer.receipt_requested': '⇄',
   'transfer.receipt_disputed': '!',
   'transfer.receipt_settled': '✓',
