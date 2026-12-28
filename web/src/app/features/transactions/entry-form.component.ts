@@ -241,7 +241,7 @@ export class EntryFormComponent implements OnInit {
     this.http.get<Account[]>('/api/v1/accounts').subscribe(a => {
       this.accounts.set(a.filter(x => x.status !== 'closed'));
       if (wanted && this.m['account_id'] == null && this.accounts().some(x => x.id === wanted)) this.m['account_id'] = wanted;
-      if (!this.template()) this.m['account_id'] ??= a[0]?.id;
+      if (!this.template()) this.m['account_id'] ??= this.accounts()[0]?.id;
       loaded();
     });
     // Categories spec S2: only parents with at least one active sub-category visible in this branch.

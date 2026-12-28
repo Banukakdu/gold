@@ -13,13 +13,20 @@ import { errorText } from '../../core/api.interceptor';
   template: `
     <h1>Accounts</h1>
     <div class="card">
+      @if (closedCount()) {
+        <div class="filters">
+          <label><input type="checkbox" name="show_closed" [ngModel]="showClosed()" (ngModelChange)="showClosed.set($event)" />
+            Show closed ({{ closedCount() }})</label>
+        </div>
+      }
       <table class="list">
         <thead><tr><th>Branch</th><th>Account</th><th>Type</th><th class="num">Balance</th><th></th></tr></thead>
         <tbody>
-          @for (a of accounts(); track a.id) {
-            <tr>
+          @for (a of visible(); track a.id) {
+            <tr [class.muted]="isClosed(a)">
               <td>{{ a.branch?.code }}</td>
-              <td>{{ a.name }} @if (a.is_main_account) { <span class="tag">Main</span> }</td>
+              <td>{{ a.name }} @if (a.is_main_account) { <span class="tag">Main</span> }
+                @if (isClosed(a)) { <span class="tag" data-s="inactive">Closed</span> }</td>
               <td class="cap">{{ a.type }}</td>
               <td class="num">{{ a.current_balance | money }}</td>
               <td><a [routerLink]="['/accounts', a.id, 'statement']">Statement</a>
@@ -52,11 +59,18 @@ export class AccountListComponent implements OnInit {
   auth = inject(AuthService);
   private http = inject(HttpClient);
   accounts = signal<Account[]>([]);
+  /** Closed accounts are never deleted; they are hidden here unless "Show closed" is ticked (history stays reachable). */
+  showClosed = signal(false);
+  closedCount = computed(() => this.accounts().filter(a => this.isClosed(a)).length);
+  visible = computed(() => this.showClosed() ? this.accounts() : this.accounts().filter(a => !this.isClosed(a)));
+  /** Sums every money account, as before; a closed account has a zero balance, so hiding it does not change the total. */
   total = computed(() => this.accounts().reduce((s, a) => s + Number(a.current_balance), 0));
   error = signal('');
   /** QA Q1 sweep: a double click must not create the record twice. */
   busy = signal(false);
   m: any = { name: '', type: 'cash', bank_name: '', account_no: '' };
+
+  isClosed(a: Account) { return a.status === 'closed'; }
 
   ngOnInit() { this.http.get<Account[]>('/api/v1/accounts').subscribe(a => this.accounts.set(a)); }
 
