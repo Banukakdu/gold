@@ -146,7 +146,7 @@ interface TemplateForm {
         @if (fieldError('name'); as e) { <p class="field-error">{{ e }}</p> }
         <label>Paid from
           <select name="account_id" [(ngModel)]="f.account_id" (ngModelChange)="accountChanged()" required>
-            @for (a of accounts(); track a.id) { <option [ngValue]="a.id">{{ a.name }}</option> }
+            @for (a of accounts(); track a.id) { <option [ngValue]="a.id">{{ a.name }}@if ((a.status ?? 'active') !== 'active') { ({{ a.status }}) }</option> }
           </select>
         </label>
         @if (fieldError('account_id'); as e) { <p class="field-error">{{ e }}</p> }
@@ -299,7 +299,11 @@ export class ExpenseTemplatesComponent implements OnInit {
     this.form.set(f);
     // R4: this branch's active cash, bank and wallet accounts; active expense sub-categories (global or this branch).
     this.http.get<Account[]>('/api/v1/accounts').subscribe(a => {
-      this.accounts.set(a.filter(x => ['cash', 'bank', 'wallet'].includes(x.type) && (x.status ?? 'active') === 'active'));
+      const offered = a.filter(x => ['cash', 'bank', 'wallet'].includes(x.type) && (x.status ?? 'active') === 'active');
+      // Editing a template whose account has since been closed: keep that account in the list (marked) so the form
+      // still shows what the template points at; the server asks for another account on save.
+      const current = this.editing() && a.find(x => x.id === f.account_id && !offered.some(o => o.id === x.id));
+      this.accounts.set(current ? [...offered, current] : offered);
       const form = this.form();
       if (form && form.account_id === null && this.accounts().length) {
         form.account_id = this.accounts()[0].id;
