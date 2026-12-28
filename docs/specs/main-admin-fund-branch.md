@@ -220,3 +220,22 @@ Checked against `TransferController::transfer`, `LedgerService::transfer` / `pos
 
 ## Release note (accounting review SHOULD 6)
 - MAIN Branch Admins can now top up a branch through **Transfer money** (new permission `transfer.fund_branch`, counts only in MAIN). Before granting it, set **Settings > Transfers above this amount need approval** (e.g. LKR 250,000.00): it is blank (never) by default, so no top-up is held. Top-ups above it wait for a **Super Admin**. Check which MAIN roles received the key on upgrade in the Audit log (`role.updated` rows with `source: migration main_fund_branch`; the migration also prints "granted to N MAIN role(s)"). **If no such row appears** (for example the MAIN Branch Admin role was narrowed earlier), the Super Admin ticks `transfer.fund_branch` on the MAIN Branch Admin role on the Roles screen (Branch = MAIN); otherwise the MAIN admin still cannot top up. Super Admins get an in-app notice for every top-up posted by someone else (R8a). The key also makes its holders "admins" for the two-factor requirement. The type `fund_allocation` is now labelled "Top-up" everywhere (lists, reports, exports).
+
+## Accountant sign-off (2026-12-28)
+Build checked: commits 6fefcc7 and e96269b on origin/main. `php artisan test`: 1287 passed, 4 skipped.
+
+1. MUST, Super Admin only approves held top-ups: **DONE.** `TransferApprovals::mayDecideType` is used in `lockedForDecision` (403 `OWN_TOP_UP` / `TOP_UP_BY_SUPER_ADMIN`), in the row `can_approve` and in `canApprove`. Approval-request notice and email go to Super Admins only (`SendInAppNotifications::handleApprovalRequested`, `TransferApprovalRequestedMail::shouldSend`). `postApproved` passes `headOfficeOf: null` for `fund_allocation`. Tests: `ApprovalTest::test_ac8_held_top_up_is_approved_by_a_super_admin_only`, `ReviewFixesTest::test_ac31_*`.
+2. MUST, From account stays in the user's own branch, and only the server decides: **DONE.** `TransferController::transfer` still loads `$from` through the branch scope. The key counts only when the active branch is MAIN (`mayFundBranch`). Tests: `PostingAndAccessTest::test_ac2/ac3/ac4`, `BranchAdminRegressionTest::test_ac25_own_branch_only`.
+3. MUST, regression tests for branch admins: **DONE.** `BranchAdminRegressionTest::test_ac23` (branch -> branch), `test_ac24` (branch -> MAIN), `test_ac25`, `ApprovalTest::test_ac26_kdy_branch_admin_transfer_is_approved_by_main` (AG-051 unchanged).
+4. SHOULD, 2FA admin key: **DONE.** `TwoFactorPolicy::ADMIN_KEYS` includes `transfer.fund_branch`. `EnforcementTest` covers a custom role whose only admin key is this one.
+5. SHOULD, Super Admin notice: **DONE.** `TopUpPosted` is dispatched after commit for a direct post by a non-Super-Admin and for an approved held request whose requester is not a Super Admin. Nothing is sent while a request is pending or when a Super Admin posts. Tests: `ReviewFixesTest::test_ac30_*`.
+6. SHOULD, release note on the threshold: **DONE.** See "Release note" above (threshold, audit `source: migration main_fund_branch`, what to do if no row appears).
+7. SHOULD, one label: **DONE.** "Top-up" in `money.pipe.ts`, `ReportService::TYPE_LABELS`, the form and the success text.
+
+Other checks:
+- Double entry and consolidation: a top-up posts 4 balanced lines (BCA/HO). `test_ac28_top_up_eliminates_in_the_consolidation` shows income/expense and consolidated cash flow unchanged, sum of branches = consolidated, trial balance balanced, elimination 0, `ledger:verify` clean. Funds check, both months' locks and the closed-year check apply (`test_ac6`, `test_ac7`, `ClosedYearTest`, `test_ac10`).
+- Reversal: `fund_allocation` is still in `TransferController::SUPER_ADMIN_TYPES` (`test_ac12_reversal_stays_super_admin_only`).
+- Migration and role templates: on a fresh seed only the Branch Admin template has the key (`test_ac14`). The upgrade grants it to unchanged MAIN Branch Admin copies only. Each grant is written in one `DB::transaction` with its `role.updated` audit row (old and new permissions, source). Non-main roles are not changed. Rollback is audited (`test_ac15`, `test_ac16`). Earlier migrations now leave the key out of their checks for a full copy.
+- Known limitation, not blocking: for a non-Super-Admin MAIN approver, the approvals widget's "and N more" can be wrong, because the total leaves out top-ups but the rows still list them (read-only). No figure posted or reported is affected. Fix in a later ticket by counting the same set the rows show, or by hiding top-up rows from non-Super-Admins.
+
+Verdict: **SIGNED OFF.**
